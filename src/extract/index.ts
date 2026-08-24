@@ -1,6 +1,6 @@
 import { detectPlatform } from "./detect";
 import { extractDirect, extractGeneric } from "./generic";
-import { assertPublicUrl, isProbablyMediaUrl } from "./http";
+import { assertPublicUrl, describeBadUrl, isProbablyMediaUrl } from "./http";
 import { extractFacebook, extractInstagram, extractThreads } from "./instagram";
 import { extractBluesky, extractSoundCloud, extractTwitch, extractVimeo } from "./more";
 import { extractReddit } from "./reddit";
@@ -21,7 +21,7 @@ export async function extract(rawUrl: string, _opts?: { prefer?: Prefer }): Prom
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";
     if (msg === "blocked") throw new ExtractError("blocked", "That host isn't allowed.");
-    throw new ExtractError("invalid_url", "Paste a full http(s) link.");
+    throw new ExtractError("invalid_url", describeBadUrl(rawUrl));
   }
 
   const platform = detectPlatform(url);

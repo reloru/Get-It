@@ -10,9 +10,10 @@ const PRIVATE_HOST =
   /^(localhost|127\.|10\.|0\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[0-1])\.|\[::1\]|.*\.(local|internal|lan)$)/i;
 
 export function assertPublicUrl(raw: string): URL {
+  const coerced = coerceHttpUrl(raw);
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(coerced);
   } catch {
     throw new Error("invalid_url");
   }
@@ -23,6 +24,47 @@ export function assertPublicUrl(raw: string): URL {
     throw new Error("blocked");
   }
   return url;
+}
+
+/** Pull a real http(s) link out of shortcut share-sheet junk. */
+export function coerceHttpUrl(raw: string): string {
+  let v = String(raw ?? "")
+    .replace(/^\uFEFF/, "")
+    .replace(/\u00a0/g, " ")
+    .trim();
+  for (let i = 0; i < 4; i++) {
+    const next = v
+      .replace(/^\[+|\]+$/g, "")
+      .replace(/^<+|>+$/g, "")
+      .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "")
+      .trim();
+    if (next === v) break;
+    v = next;
+  }
+  const fromText = v.match(/https?:\/\/[^\s<>"'\[\]<>]+/i);
+  if (fromText?.[0]) {
+    return fromText[0].replace(/[),.;]+$/g, "");
+  }
+  v = v.replace(/^(youtube|vnd\.youtube|instagram|facebook|fb):\/\//i, "https://");
+  if (/^(www\.|youtube\.com|youtu\.be|instagram\.com|facebook\.com|fb\.watch|fb\.com|tiktok\.com|x\.com|twitter\.com|reddit\.com|vimeo\.com|[\w-]+\.wikipedia\.org)/i.test(v)) {
+    return `https://${v}`;
+  }
+  return v;
+}
+
+export function describeBadUrl(raw: string) {
+  const v = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!v) {
+    return "No link came through. Share a post into Get It from the share sheet — don't tap Play in Shortcuts with nothing shared.";
+  }
+  if (/^\[/.test(v) || /\]$/.test(v) || /^\s*\[.*https?:/i.test(v)) {
+    return "The shortcut wrapped the link in [ ]. Delete the [ and ] around Shortcut Input so the pill sits right after url=.";
+  }
+  if (/^(instagram|youtube|vnd\.|facebook|fb):/i.test(v)) {
+    return "That was an in-app link, not https. In the app, tap Copy Link, then Share that link into Get It.";
+  }
+  const shown = v.slice(0, 90);
+  return `That didn't look like a web link. The shortcut sent: ${shown}`;
 }
 
 export function isProbablyMediaUrl(url: string) {
@@ -258,12 +300,11 @@ export function extractJsonObject(text: string, needle: string): unknown | null 
 }
 
 export function isPlaceholderUrl(raw: string) {
-  const v = raw.trim();
+  const v = raw.trim().replace(/^\[+|\]+$/g, "").trim();
   return (
     !v ||
-    /^\[URL\]$/i.test(v) ||
-    /^\[Shortcut Input\]$/i.test(v) ||
-    /^shortcut input$/i.test(v) ||
+    /^URL$/i.test(v) ||
+    /^Shortcut Input$/i.test(v) ||
     /^\{url\}$/i.test(v) ||
     /^<url>$/i.test(v)
   );
@@ -280,7 +321,7 @@ export function grabUrlFromSearch(search: string) {
   } catch {
     /* already decoded */
   }
-  return v.trim();
+  return coerceHttpUrl(v);
 }
 
 export function placeholderGrabMessage() {
