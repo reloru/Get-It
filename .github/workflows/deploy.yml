@@ -23,7 +23,15 @@ jobs:
         with:
           apiToken: ${{ secrets.CF_KEY }}
           accountId: ${{ secrets.CF_ID }}
+          wranglerVersion: "4.34.0"
           command: deploy
+      - name: Sync ACCESS_TOKEN to the Worker
+        if: ${{ secrets.ACCESS_TOKEN != '' }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CF_KEY }}
+          accountId: ${{ secrets.CF_ID }}
+          wranglerVersion: "4.34.0"
           secrets: |
             ACCESS_TOKEN
         env:
