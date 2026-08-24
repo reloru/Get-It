@@ -1,0 +1,228 @@
+const DESKTOP_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+const MOBILE_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+const BOT_UA = "facebookexternalhit/1.1; Twitterbot/1.0";
+
+export const UA = { desktop: DESKTOP_UA, mobile: MOBILE_UA, bot: BOT_UA };
+
+const PRIVATE_HOST =
+  /^(localhost|127\.|10\.|0\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[0-1])\.|\[::1\]|.*\.(local|internal|lan)$)/i;
+
+export function assertPublicUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("invalid_url");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("invalid_url");
+  }
+  if (PRIVATE_HOST.test(url.hostname)) {
+    throw new Error("blocked");
+  }
+  return url;
+}
+
+export function isProbablyMediaUrl(url: string) {
+  return /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|aac|wav|flac|ogg|opus|jpg|jpeg|png|webp|gif|avif|bmp|tif|tiff)(\?|#|$)/i.test(
+    url,
+  );
+}
+
+export function extFromMime(mime?: string | null, fallback = "bin") {
+  if (!mime) return fallback;
+  const base = mime.split(";")[0]?.trim().toLowerCase() ?? "";
+  const map: Record<string, string> = {
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/mp4a-latm": "m4a",
+    "audio/webm": "webm",
+    "audio/wav": "wav",
+    "audio/flac": "flac",
+    "audio/ogg": "ogg",
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/avif": "avif",
+  };
+  return map[base] ?? fallback;
+}
+
+export function extFromUrl(url: string, fallback = "bin") {
+  try {
+    const path = new URL(url).pathname;
+    const m = path.match(/\.([a-z0-9]{2,5})$/i);
+    if (m) return m[1]!.toLowerCase();
+  } catch {
+    /* ignore */
+  }
+  return fallback;
+}
+
+const IMAGE_EXT = /^(jpg|jpeg|png|webp|gif|avif|bmp|tif|tiff)$/i;
+const AUDIO_EXT = /^(mp3|m4a|aac|wav|flac|ogg|opus|oga)$/i;
+
+export function kindFromMimeOrUrl(
+  mime: string | null | undefined,
+  url: string,
+): "video" | "audio" | "image" {
+  const m = mime?.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (m.startsWith("audio/")) return "audio";
+  if (m.startsWith("image/")) return "image";
+  if (m.startsWith("video/")) return "video";
+  const ext = extFromUrl(url, "");
+  if (IMAGE_EXT.test(ext)) return "image";
+  if (AUDIO_EXT.test(ext)) return "audio";
+  return "video";
+}
+
+export function slug(input: string, max = 72) {
+  const cleaned = input
+    .normalize("NFKD")
+    .replace(/[^\w\s.-]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+  return cleaned.replace(/\s/g, "-") || "media";
+}
+
+export async function fetchOk(
+  url: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+): Promise<Response> {
+  const { timeoutMs = 20000, ...rest } = init;
+  const headers = new Headers(rest.headers);
+  if (!headers.has("user-agent")) headers.set("user-agent", DESKTOP_UA);
+  if (!headers.has("accept-language")) headers.set("accept-language", "en-US,en;q=0.9");
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      ...rest,
+      headers,
+      redirect: rest.redirect ?? "follow",
+      signal: rest.signal ?? ctrl.signal,
+    });
+    return res;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export async function fetchText(
+  url: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+) {
+  const res = await fetchOk(url, init);
+  const text = await res.text();
+  return { res, text };
+}
+
+export async function fetchJson<T>(
+  url: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+): Promise<{ res: Response; json: T }> {
+  const headers = new Headers(init.headers);
+  if (!headers.has("accept")) headers.set("accept", "application/json");
+  const res = await fetchOk(url, { ...init, headers });
+  const text = await res.text();
+  const trimmed = text.trim();
+  if (!trimmed) return { res, json: {} as T };
+  try {
+    return { res, json: JSON.parse(trimmed) as T };
+  } catch {
+    throw new Error("not_json");
+  }
+}
+
+export function decodeEntities(str: string) {
+  return str
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)));
+}
+
+export function metaTags(html: string) {
+  const out: Record<string, string> = {};
+  const re =
+    /<meta\b[^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) {
+    const tag = m[0];
+    const key =
+      tag.match(/\b(?:property|name|itemprop)=["']([^"']+)["']/i)?.[1] ??
+      "";
+    const content =
+      tag.match(/\bcontent=["']([^"']*)["']/i)?.[1] ??
+      tag.match(/\bcontent=([^\s>]+)/i)?.[1] ??
+      "";
+    if (key && content) out[key.toLowerCase()] = decodeEntities(content);
+  }
+  const title = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
+  if (title && !out["og:title"]) out["og:title"] = decodeEntities(title.trim());
+  return out;
+}
+
+export function jsonLdBlocks(html: string): unknown[] {
+  const blocks: unknown[] = [];
+  const re =
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) {
+    try {
+      blocks.push(JSON.parse(m[1]!));
+    } catch {
+      /* ignore */
+    }
+  }
+  return blocks;
+}
+
+export function pickJsonLdMedia(blocks: unknown[]) {
+  const found: { kind: "video" | "image"; url: string; name?: string }[] = [];
+  const walk = (node: unknown) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (typeof node !== "object") return;
+    const o = node as Record<string, unknown>;
+    const type = String(o["@type"] ?? "");
+    const contentUrl = typeof o.contentUrl === "string" ? o.contentUrl : null;
+    const embedUrl = typeof o.embedUrl === "string" ? o.embedUrl : null;
+    const url = contentUrl || (typeof o.url === "string" ? o.url : null);
+    if (/VideoObject/i.test(type) && (contentUrl || embedUrl)) {
+      found.push({
+        kind: "video",
+        url: (contentUrl || embedUrl) as string,
+        name: typeof o.name === "string" ? o.name : undefined,
+      });
+    }
+    if (/ImageObject/i.test(type) && url && isProbablyMediaUrl(url)) {
+      found.push({ kind: "image", url, name: typeof o.name === "string" ? o.name : undefined });
+    }
+    for (const v of Object.values(o)) walk(v);
+  };
+  blocks.forEach(walk);
+  return found;
+}
+
+export function absoluteUrl(href: string, base: string) {
+  try {
+    return new URL(href, base).toString();
+  } catch {
+    return href;
+  }
+}

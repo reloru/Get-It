@@ -1,0 +1,7 @@
+name = "get-it"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+
+# ACCESS_TOKEN is a secret (never commit it).
+# GitHub Action sets it from the ACCESS_TOKEN repo secret.
+# Local: wrangler secret put ACCESS_TOKEN
