@@ -10,15 +10,11 @@ GitHub Pages cannot proxy or extract media. This deploys to **Cloudflare Workers
 | --- | --- |
 | `CF_ID` | Cloudflare account ID |
 | `CF_KEY` | Cloudflare **API token** with Workers Scripts Edit |
-| `ACCESS_TOKEN` | Long random string. The Worker rejects requests without it |
+| `ACCESS_TOKEN` | Long random string. The Worker rejects `/api` without it |
 
-Create `ACCESS_TOKEN` if it is not there yet:
+`CF_ID` and `CF_KEY` are enough to publish the Worker. Add `ACCESS_TOKEN` next — generate one with `openssl rand -hex 32` — then re-run **Deploy**. Until that secret exists, the Worker is up but every extract/download is locked.
 
-```
-openssl rand -hex 32
-```
-
-Paste the same value into the Get It web app → Settings, and into the iOS shortcut.
+Paste the same token into the Get It web app → Settings, and into the iOS shortcut.
 
 ## API
 
