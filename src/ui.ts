@@ -91,16 +91,17 @@ export function pageHtml(origin: string, path: string) {
         alert("Saved.");
       };
     } else if (view === "shortcut") {
-      const grab = origin + "/api/grab";
+      const token = store.token;
+      const grab = origin + "/api/grab" + (token ? ("?access_token=" + encodeURIComponent(token)) : "?access_token=YOUR_TOKEN");
       h(\`
         <p class="kicker">iOS</p>
         <h1>Share, save, done.</h1>
-        <p class="lede">Three actions. The shared link has to be a real variable — never the letters [URL].</p>
+        <p class="lede">The Get Contents URL must be this exact address — no url= and no pill in the link. The shared link goes in a header.</p>
         <div class="steps" style="margin-top:1.5rem">
-          <div class="step"><h2>1. Receive URLs</h2><p class="muted">Show in Share Sheet. Receive URLs only, not URLs and Apps.</p></div>
-          <div class="step"><h2>2. Get Contents of URL</h2><p class="muted">Method POST. URL:</p><p><code>\${grab}</code></p></div>
-          <div class="step"><h2>3. Headers + JSON</h2><p class="muted">Authorization: Bearer + your token. Content-Type: application/json. Body field <code>url</code> = Shortcut Input (blue pill). Do not type [URL].</p></div>
-          <div class="step"><h2>4. Save</h2><p class="muted">Save to Photo Album or Save File.</p></div>
+          <div class="step"><h2>1. Receive</h2><p class="muted">Show in Share Sheet. Turn on URLs, Text, and Safari Web Pages. Turn Apps off.</p></div>
+          <div class="step"><h2>2. Get Contents of URL</h2><p class="muted">Replace the whole URL with this. Type it. Do not insert Shortcut Input here.</p><p><code>\${grab}</code></p></div>
+          <div class="step"><h2>3. Header</h2><p class="muted">Show More → Headers → add <code>X-Grab-Url</code>. Value is Shortcut Input (blue pill).</p></div>
+          <div class="step"><h2>4. Save File</h2><p class="muted">Save File to Recents, or Save to Photo Album.</p></div>
         </div>\`);
     } else {
       const q = new URLSearchParams(location.search).get("url") || "";

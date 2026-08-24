@@ -1,5 +1,5 @@
 import { extract, pickGrab, ExtractError } from "./extract/index";
-import { assertPublicUrl, grabUrlFromSearch, isPlaceholderUrl, placeholderGrabMessage, UA } from "./extract/http";
+import { assertPublicUrl, firstPublicHttpUrl, grabUrlFromSearch, harvestHttpUrls, isPlaceholderUrl, placeholderGrabMessage, UA } from "./extract/http";
 import { pageHtml } from "./ui";
 
 export interface Env {
@@ -58,7 +58,7 @@ export default {
         return proxyDownload(src, filename, request);
       }
 
-      if (url.pathname === "/api/grab" && (request.method === "GET" || request.method === "POST")) {
+      if ((url.pathname === "/api/grab" || url.pathname.startsWith("/api/grab/")) && (request.method === "GET" || request.method === "POST")) {
         const target = await readGrabTarget(request, url);
         const prefer = (url.searchParams.get("prefer") as "auto" | "video" | "audio" | "image") || "auto";
         const result = await extract(target, { prefer });
@@ -88,39 +88,65 @@ function readTarget(url: URL, fallback: string) {
 }
 
 async function readGrabTarget(request: Request, url: URL): Promise<string> {
+  const skip = url.hostname;
+  const candidates: string[] = [];
+
+  for (const key of ["x-grab-url", "x-url", "url", "x-original-url", "x-shortcut-input"]) {
+    const v = request.headers.get(key);
+    if (v) candidates.push(v);
+  }
+
+  if (url.pathname.startsWith("/api/grab/")) {
+    try {
+      candidates.push(decodeURIComponent(url.pathname.slice("/api/grab/".length)));
+    } catch {
+      candidates.push(url.pathname.slice("/api/grab/".length));
+    }
+  }
+
   const fromQuery = readTarget(url, "");
-  if (fromQuery) return fromQuery;
+  if (fromQuery) candidates.push(fromQuery);
+
+  for (const found of harvestHttpUrls(`${url.search} ${url.href}`, skip)) {
+    candidates.push(found);
+  }
 
   if (request.method === "POST") {
     const ct = request.headers.get("content-type") || "";
     try {
       if (/json/i.test(ct)) {
         const body = (await request.json()) as { url?: string; text?: string };
-        const v = String(body.url || body.text || "").trim();
-        if (v && !isPlaceholderUrl(v)) return v;
-        if (isPlaceholderUrl(v)) throw new ExtractError("invalid_url", placeholderGrabMessage());
+        candidates.push(String(body.url || body.text || ""));
       } else if (/form/i.test(ct)) {
         const form = await request.formData();
-        const v = String(form.get("url") || form.get("text") || "").trim();
-        if (v && !isPlaceholderUrl(v)) return v;
+        candidates.push(String(form.get("url") || form.get("text") || form.get("input") || ""));
       } else {
         const text = (await request.text()).trim();
+        candidates.push(text);
         if (text.startsWith("{")) {
           const body = JSON.parse(text) as { url?: string; text?: string };
-          const v = String(body.url || body.text || "").trim();
-          if (v && !isPlaceholderUrl(v)) return v;
-        } else if (text.startsWith("http")) {
-          return text;
+          candidates.push(String(body.url || body.text || ""));
         }
       }
-    } catch (err) {
-      if (err instanceof ExtractError) throw err;
-      /* fall through */
+    } catch {
+      /* ignore body parse */
     }
   }
 
-  const raw = url.searchParams.get("url") || "";
-  if (isPlaceholderUrl(raw) || raw.includes("[URL]")) {
+  for (const raw of candidates) {
+    if (!raw || isPlaceholderUrl(raw)) continue;
+    const picked = firstPublicHttpUrl(raw, skip);
+    if (!picked) continue;
+    try {
+      assertPublicUrl(picked);
+      return picked;
+    } catch {
+      /* try next */
+    }
+  }
+
+  const raw = url.searchParams.get("url") || candidates.find(Boolean) || "";
+  if (isPlaceholderUrl(raw) || raw.includes("[URL]") || raw.includes("[Shortcut Input]")) {
     throw new ExtractError("invalid_url", placeholderGrabMessage());
   }
   throw new ExtractError("invalid_url", "Paste a full http(s) link.");

@@ -67,6 +67,42 @@ export function describeBadUrl(raw: string) {
   return `That didn't look like a web link. The shortcut sent: ${shown}`;
 }
 
+export function harvestHttpUrls(text: string, skipHost?: string): string[] {
+  const out: string[] = [];
+  const re = /https?:\/\//gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    let slice = text.slice(m.index).split(/[\s"'<>\]]/)[0] ?? "";
+    slice = slice.replace(/[&?](?:access_token|token)=.*$/i, "");
+    slice = slice.replace(/[),.;]+$/g, "");
+    try {
+      const u = new URL(slice);
+      if (u.protocol !== "http:" && u.protocol !== "https:") continue;
+      if (PRIVATE_HOST.test(u.hostname)) continue;
+      if (skipHost && u.hostname === skipHost) continue;
+      out.push(u.toString());
+    } catch {
+      /* skip */
+    }
+  }
+  return [...new Set(out)];
+}
+
+export function firstPublicHttpUrl(raw: string, skipHost?: string): string {
+  const coerced = coerceHttpUrl(raw);
+  if (coerced) {
+    try {
+      const u = new URL(coerced);
+      if ((u.protocol === "http:" || u.protocol === "https:") && !PRIVATE_HOST.test(u.hostname) && u.hostname !== skipHost) {
+        return u.toString();
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+  return harvestHttpUrls(raw, skipHost)[0] ?? "";
+}
+
 export function isProbablyMediaUrl(url: string) {
   return /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|aac|wav|flac|ogg|opus|jpg|jpeg|png|webp|gif|avif|bmp|tif|tiff)(\?|#|$)/i.test(
     url,

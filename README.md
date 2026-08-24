@@ -28,11 +28,13 @@ All `/api/*` routes need `Authorization: Bearer <ACCESS_TOKEN>` or `?access_toke
 
 ## iOS Shortcut
 
-1. New shortcut named **Get It**, show in Share Sheet, receive **URLs** only
-2. **Get Contents of URL** — POST `https://get-it.<you>.workers.dev/api/grab`
-3. Headers: `Authorization: Bearer TOKEN` and `Content-Type: application/json`
-4. Request body JSON: field `url` = **Shortcut Input** (blue pill — do not type `[URL]`)
-5. **Save to Photo Album** (or Save File)
+1. Show in Share Sheet. Receive **URLs, Text, Safari Web Pages**. Apps off.
+2. **Get Contents of URL** — this exact address, no pill in the URL:
+   `https://get-it.<you>.workers.dev/api/grab?access_token=TOKEN`
+3. Show More → Headers → `X-Grab-Url` = **Shortcut Input** (blue pill)
+4. **Save File**
+
+The Worker also accepts `url=` in the query string, JSON `{url}`, form body, or a raw POST body.
 
 ## Local
 
