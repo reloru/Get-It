@@ -1,5 +1,5 @@
 import { ExtractError, type ExtractResult, type MediaItem } from "./types";
-import { extFromUrl, fetchJson, fetchText, slug, UA } from "./http";
+import { extractJsonObject, extFromUrl, fetchJson, fetchText, slug, UA } from "./http";
 
 type VimeoConfig = {
   video?: {
@@ -129,44 +129,6 @@ function parseVimeoPayload(text: string): VimeoConfig | null {
       if (obj.request || obj.video) return obj;
       const nested = (extracted as { playerConfig?: VimeoConfig }).playerConfig;
       if (nested?.request || nested?.video) return nested;
-    }
-  }
-  return null;
-}
-
-function extractJsonObject(text: string, needle: string): unknown | null {
-  const i = text.indexOf(needle);
-  if (i < 0) return null;
-  const start = text.indexOf("{", i);
-  if (start < 0) return null;
-  let depth = 0;
-  let inStr = false;
-  let esc = false;
-  for (let j = start; j < text.length; j++) {
-    const c = text[j]!;
-    if (inStr) {
-      if (esc) {
-        esc = false;
-        continue;
-      }
-      if (c === "\\") {
-        esc = true;
-        continue;
-      }
-      if (c === '"') inStr = false;
-      continue;
-    }
-    if (c === '"') inStr = true;
-    else if (c === "{") depth += 1;
-    else if (c === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        try {
-          return JSON.parse(text.slice(start, j + 1));
-        } catch {
-          return null;
-        }
-      }
     }
   }
   return null;

@@ -1,5 +1,5 @@
 import { ExtractError, type ExtractResult, type MediaItem } from "./types";
-import { extFromMime, fetchOk, slug } from "./http";
+import { extractJsonObject, extFromMime, fetchOk, fetchText, slug, UA } from "./http";
 
 const YT_ID = /^[a-zA-Z0-9_-]{11}$/;
 
@@ -126,6 +126,17 @@ const CLIENTS = [
     },
     thirdParty: { embedUrl: "https://www.youtube.com/" },
   },
+  {
+    name: "WEB",
+    clientId: "1",
+    ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    ctx: {
+      clientName: "WEB",
+      clientVersion: "2.20250321.01.00",
+      hl: "en",
+      gl: "US",
+    },
+  },
 ] as const;
 
 type YtClient = (typeof CLIENTS)[number];
@@ -182,32 +193,81 @@ function qualityLabel(f: YtFormat, parsed: ReturnType<typeof parseMime>) {
   return f.quality ?? "source";
 }
 
+async function playerFromHtml(videoId: string): Promise<PlayerResponse | null> {
+  const pages = [
+    `https://www.youtube.com/watch?v=${videoId}&hl=en&bpctr=9999999999&has_verified=1`,
+    `https://m.youtube.com/watch?v=${videoId}&hl=en`,
+    `https://www.youtube.com/embed/${videoId}`,
+    `https://www.youtube-nocookie.com/embed/${videoId}`,
+  ];
+  for (const page of pages) {
+    try {
+      const { res, text } = await fetchText(page, {
+        headers: {
+          "user-agent": /m\.youtube/.test(page) ? UA.mobile : UA.desktop,
+          accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+          "accept-language": "en-US,en;q=0.9",
+          "cache-control": "no-cache",
+          "sec-fetch-dest": "document",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-site": "none",
+          "upgrade-insecure-requests": "1",
+          cookie: "CONSENT=YES+; SOCS=CAI",
+        },
+        timeoutMs: 12000,
+      });
+      if (res.status === 429 || res.status === 403) break;
+      const data = extractJsonObject(text, "ytInitialPlayerResponse") as PlayerResponse | null;
+      if (!data) continue;
+      const formats = [
+        ...(data.streamingData?.formats ?? []),
+        ...(data.streamingData?.adaptiveFormats ?? []),
+      ].filter((f) => f.url);
+      if (data.playabilityStatus?.status === "OK" && formats.length) return data;
+    } catch {
+      /* next page */
+    }
+  }
+  return null;
+}
+
 export async function extractYouTube(pageUrl: URL): Promise<ExtractResult> {
   const id = youtubeId(pageUrl);
   if (!id) throw new ExtractError("invalid_url", "Couldn't find a YouTube video id in that link.");
 
-  let data: PlayerResponse | null = null;
+  let data: PlayerResponse | null = await playerFromHtml(id);
   const merged: YtFormat[] = [];
   const seenUrl = new Set<string>();
-  for (const client of CLIENTS) {
-    const next = await player(id, client);
+  const take = (next: PlayerResponse | null) => {
     const formats = [
       ...(next?.streamingData?.formats ?? []),
       ...(next?.streamingData?.adaptiveFormats ?? []),
     ].filter((f) => f.url);
-    const ok = next?.playabilityStatus?.status === "OK" && formats.length > 0;
+    if (!formats.length) return false;
+    if (!data) data = next;
+    for (const f of formats) {
+      if (seenUrl.has(f.url!)) continue;
+      seenUrl.add(f.url!);
+      merged.push(f);
+    }
+    return merged.some((f) => {
+      const p = parseMime(f.mimeType);
+      return p.hasVideo && p.hasAudio;
+    });
+  };
+  take(data);
+
+  const htmlMuxed = merged.some((f) => {
+    const p = parseMime(f.mimeType);
+    return p.hasVideo && p.hasAudio;
+  });
+  const clients = htmlMuxed ? CLIENTS.slice(0, 2) : CLIENTS;
+  for (const client of clients) {
+    const next = await player(id, client);
+    const ok = next?.playabilityStatus?.status === "OK";
     if (ok) {
-      if (!data) data = next;
-      for (const f of formats) {
-        if (seenUrl.has(f.url!)) continue;
-        seenUrl.add(f.url!);
-        merged.push(f);
-      }
-      const hasMuxed = merged.some((f) => {
-        const p = parseMime(f.mimeType);
-        return p.hasVideo && p.hasAudio;
-      });
-      if (hasMuxed && merged.length > 4) break;
+      const gotMuxed = take(next);
+      if (gotMuxed && merged.length > 4) break;
     }
     if (!data) data = next;
   }
@@ -228,7 +288,7 @@ export async function extractYouTube(pageUrl: URL): Promise<ExtractResult> {
     if (youtubeBotBlock(status, reason)) {
       throw new ExtractError(
         "blocked",
-        "YouTube is blocking this network. Deploy the Cloudflare Worker and grab from there — the edge IP usually gets through.",
+        "YouTube is treating this network as a bot. Share the watch link again in a minute — combined video+audio shows as “with sound”.",
       );
     }
     throw new ExtractError("failed", reason);

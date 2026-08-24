@@ -1,5 +1,5 @@
 import { extract, pickGrab, ExtractError } from "./extract/index";
-import { assertPublicUrl } from "./extract/http";
+import { assertPublicUrl, grabUrlFromSearch, isPlaceholderUrl, placeholderGrabMessage, UA } from "./extract/http";
 import { pageHtml } from "./ui";
 
 export interface Env {
@@ -48,7 +48,7 @@ export default {
       }
 
       if (url.pathname === "/api/extract" && request.method === "GET") {
-        const result = await extract(url.searchParams.get("url") ?? "");
+        const result = await extract(readTarget(url, "") || url.searchParams.get("url") || "");
         return json({ ok: true, result });
       }
 
@@ -59,9 +59,7 @@ export default {
       }
 
       if (url.pathname === "/api/grab" && (request.method === "GET" || request.method === "POST")) {
-        const target =
-          url.searchParams.get("url") ||
-          (request.method === "POST" ? String(((await request.json()) as { url?: string }).url ?? "") : "");
+        const target = await readGrabTarget(request, url);
         const prefer = (url.searchParams.get("prefer") as "auto" | "video" | "audio" | "image") || "auto";
         const result = await extract(target, { prefer });
         const item = pickGrab(result, prefer);
@@ -80,6 +78,53 @@ export default {
     }
   },
 };
+
+function readTarget(url: URL, fallback: string) {
+  const fromQuery = grabUrlFromSearch(url.search);
+  if (fromQuery && !isPlaceholderUrl(fromQuery)) return fromQuery;
+  const sp = (url.searchParams.get("url") || url.searchParams.get("text") || fallback).trim();
+  if (sp && !isPlaceholderUrl(sp)) return sp;
+  return "";
+}
+
+async function readGrabTarget(request: Request, url: URL): Promise<string> {
+  const fromQuery = readTarget(url, "");
+  if (fromQuery) return fromQuery;
+
+  if (request.method === "POST") {
+    const ct = request.headers.get("content-type") || "";
+    try {
+      if (/json/i.test(ct)) {
+        const body = (await request.json()) as { url?: string; text?: string };
+        const v = String(body.url || body.text || "").trim();
+        if (v && !isPlaceholderUrl(v)) return v;
+        if (isPlaceholderUrl(v)) throw new ExtractError("invalid_url", placeholderGrabMessage());
+      } else if (/form/i.test(ct)) {
+        const form = await request.formData();
+        const v = String(form.get("url") || form.get("text") || "").trim();
+        if (v && !isPlaceholderUrl(v)) return v;
+      } else {
+        const text = (await request.text()).trim();
+        if (text.startsWith("{")) {
+          const body = JSON.parse(text) as { url?: string; text?: string };
+          const v = String(body.url || body.text || "").trim();
+          if (v && !isPlaceholderUrl(v)) return v;
+        } else if (text.startsWith("http")) {
+          return text;
+        }
+      }
+    } catch (err) {
+      if (err instanceof ExtractError) throw err;
+      /* fall through */
+    }
+  }
+
+  const raw = url.searchParams.get("url") || "";
+  if (isPlaceholderUrl(raw) || raw.includes("[URL]")) {
+    throw new ExtractError("invalid_url", placeholderGrabMessage());
+  }
+  throw new ExtractError("invalid_url", "Paste a full http(s) link.");
+}
 
 function authorize(request: Request, url: URL, env: Env) {
   const expected = env.ACCESS_TOKEN;
@@ -127,14 +172,32 @@ function safeFilename(name: string) {
   return (name.replace(/[/\\?%*:|"<>]/g, "-").replace(/\s+/g, " ").trim() || "download").slice(0, 180);
 }
 
-async function proxyDownload(src: string, filename: string, request: Request) {
-  const target = assertPublicUrl(src);
+function upstreamHeaders(target: URL, request: Request) {
   const headers = new Headers();
   const range = request.headers.get("range");
   if (range) headers.set("range", range);
-  headers.set("user-agent", request.headers.get("user-agent") || "GetIt/1.0");
+  headers.set("user-agent", UA.desktop);
   headers.set("accept", "*/*");
-  const upstream = await fetch(target.toString(), { headers, redirect: "follow" });
+  headers.set("accept-language", "en-US,en;q=0.9");
+  const host = target.hostname;
+  if (/youtube|googlevideo|ytimg/.test(host)) {
+    headers.set("referer", "https://www.youtube.com/");
+    headers.set("origin", "https://www.youtube.com");
+  } else if (/instagram|cdninstagram/.test(host)) {
+    headers.set("referer", "https://www.instagram.com/");
+  } else if (/facebook|fbcdn/.test(host)) {
+    headers.set("referer", "https://www.facebook.com/");
+  }
+  return headers;
+}
+
+async function proxyDownload(src: string, filename: string, request: Request) {
+  const target = assertPublicUrl(src);
+  const upstream = await fetch(target.toString(), { headers: upstreamHeaders(target, request), redirect: "follow" });
+  const ct = (upstream.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("text/html")) {
+    throw new ExtractError("no_media", "That link returned a web page, not the original file.");
+  }
   const out = new Headers();
   upstream.headers.forEach((value, key) => {
     if (HOP.has(key.toLowerCase())) return;

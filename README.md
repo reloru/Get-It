@@ -21,16 +21,18 @@ Paste the same token into the Get It web app → Settings, and into the iOS shor
 All `/api/*` routes need `Authorization: Bearer <ACCESS_TOKEN>` or `?access_token=`.
 
 - `POST /api/extract` `{ "url": "https://..." }` → metadata + original file URLs
-- `GET /api/grab?url=` → streams the best single file (shortcut)
+- `POST /api/grab` JSON `{ "url": "https://..." }` → streams the best single file (shortcut)
+- `GET /api/grab?url=` → same, for a simple GET shortcut (URL-encode the link)
 - `GET /api/download?src=&filename=` → streams a chosen file
 - `GET /health` → `{ ok: true }` (no auth)
 
 ## iOS Shortcut
 
-1. New shortcut named **Get It**, show in Share Sheet, receive **URLs**
-2. **Get Contents of URL** — GET  
-   `https://get-it.<you>.workers.dev/api/grab?url=[Shortcut Input]&access_token=TOKEN`
-3. **Save to Photo Album** (or Save File)
+1. New shortcut named **Get It**, show in Share Sheet, receive **URLs** only
+2. **Get Contents of URL** — POST `https://get-it.<you>.workers.dev/api/grab`
+3. Headers: `Authorization: Bearer TOKEN` and `Content-Type: application/json`
+4. Request body JSON: field `url` = **Shortcut Input** (blue pill — do not type `[URL]`)
+5. **Save to Photo Album** (or Save File)
 
 ## Local
 

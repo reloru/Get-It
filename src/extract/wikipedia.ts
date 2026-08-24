@@ -28,6 +28,10 @@ function wikiApiOrigin(url: URL) {
 }
 
 export function wikiFileTitle(url: URL): string | null {
+  const q = url.searchParams.get("title");
+  if (q && /^(File|Image|Media):/i.test(q)) {
+    return `File:${q.replace(/^(File|Image|Media):/i, "").replace(/_/g, " ")}`;
+  }
   const path = decodeURIComponent(url.pathname);
   const file = path.match(/\/(?:wiki\/)?(?:File|Image|Media):(.+)$/i);
   if (file?.[1]) return `File:${file[1].replace(/_/g, " ")}`;
@@ -58,6 +62,7 @@ function itemFromInfo(info: ImageInfo, title: string, id: string): MediaItem | n
     /* keep as audio unless it's a video container we can't tell */
   }
   const ext = extFromMime(mime, extFromUrl(info.url, kind === "image" ? "jpg" : "mp4"));
+  const base = slug(title.replace(/\.[a-z0-9]{2,5}$/i, ""));
   if (ext === "svg") {
     /* still the original file */
   }
@@ -65,7 +70,7 @@ function itemFromInfo(info: ImageInfo, title: string, id: string): MediaItem | n
     id,
     kind: kind === "video" || kind === "audio" ? kind : "image",
     url: info.url.split("?")[0],
-    filename: `${slug(title)}.${ext === "svg" ? "svg" : ext}`,
+    filename: `${base}.${ext === "svg" ? "svg" : ext}`,
     ext: ext === "bin" ? "jpg" : ext,
     mime,
     quality: "original",

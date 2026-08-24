@@ -1,9 +1,12 @@
 import { ExtractError, type ExtractResult, type MediaItem } from "./types";
-import { extFromUrl, fetchOk, fetchText, slug, UA } from "./http";
+import { decodeEntities, extFromMime, extFromUrl, fetchOk, fetchText, slug, UA } from "./http";
 
 function shortcode(url: URL): string | null {
-  const m = url.pathname.match(/\/(p|reel|reels|tv|share)\/([^/?#]+)/);
-  return m?.[2] ?? null;
+  const path = url.pathname;
+  const m = path.match(/\/(p|reel|reels|tv)\/([^/?#]+)/);
+  if (m?.[2]) return m[2];
+  const share = path.match(/\/share\/(?:(?:p|reel|reels)\/)?([^/?#]+)/);
+  return share?.[1] ?? null;
 }
 
 function collect(obj: unknown, items: MediaItem[], title: string) {
@@ -80,11 +83,13 @@ function num(v: unknown) {
 }
 
 function unescapeIg(s: string) {
-  return s
-    .replace(/\\u0026/g, "&")
-    .replace(/\\u0025/g, "%")
-    .replace(/\\\//g, "/")
-    .replace(/&/g, "&");
+  return decodeEntities(
+    s
+      .replace(/\\u0026/g, "&")
+      .replace(/\\u0025/g, "%")
+      .replace(/\\u003d/g, "=")
+      .replace(/\\\//g, "/"),
+  );
 }
 
 const IG_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -210,18 +215,80 @@ async function tryInfoApi(id: string, items: MediaItem[], title: string) {
   }
 }
 
+async function tryMediaEndpoint(code: string, items: MediaItem[], title: string) {
+  const url = `https://www.instagram.com/p/${code}/media/?size=l`;
+  try {
+    const res = await fetchOk(url, {
+      redirect: "manual",
+      headers: {
+        "user-agent": UA.desktop,
+        accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+      },
+      timeoutMs: 8000,
+    });
+    const loc = res.headers.get("location") || (res.url && res.url !== url ? res.url : "");
+    const ct = (res.headers.get("content-type") || "").split(";")[0] ?? "";
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* ignore */
+    }
+    const final = loc || res.url;
+    const isImage =
+      /^image\//i.test(ct) || /cdninstagram|scontent[^/]*\.(cdninstagram|fbcdn)/i.test(final);
+    if (final && /^https?:/i.test(final) && isImage && /cdninstagram|scontent|fbcdn/i.test(final)) {
+      const ext = extFromMime(ct, extFromUrl(final, "jpg"));
+      if (!items.some((i) => i.url === final)) {
+        items.push({
+          id: "ig-media",
+          kind: "image",
+          url: final.split("#")[0]!,
+          filename: `${slug(title)}.${ext}`,
+          ext,
+          mime: ct.startsWith("image/") ? ct : undefined,
+          quality: "large",
+          hasAudio: false,
+          hasVideo: false,
+          original: true,
+        });
+      }
+    }
+  } catch {
+    /* next */
+  }
+}
+
 export async function extractInstagram(pageUrl: URL): Promise<ExtractResult> {
-  const code = shortcode(pageUrl);
+  let resolved = pageUrl;
+  if (/\/share\//i.test(pageUrl.pathname)) {
+    try {
+      const res = await fetchOk(pageUrl.toString(), {
+        redirect: "follow",
+        headers: { "user-agent": UA.desktop },
+        timeoutMs: 8000,
+      });
+      if (res.url) resolved = new URL(res.url);
+    } catch {
+      /* keep original */
+    }
+  }
+  const code = shortcode(resolved) || shortcode(pageUrl);
   const items: MediaItem[] = [];
   let title = code ? `Instagram ${code}` : "Instagram";
+  const wantVideo = /\/(reel|reels|tv)\//i.test(resolved.pathname + pageUrl.pathname);
+
+  if (code) await tryMediaEndpoint(code, items, title);
 
   const pages = [
     code ? `https://www.instagram.com/p/${code}/embed/captioned/` : null,
     code ? `https://www.instagram.com/p/${code}/embed/` : null,
+    code ? `https://www.instagram.com/reel/${code}/embed/` : null,
     code ? `https://www.instagram.com/reel/${code}/` : null,
+    resolved.toString(),
     pageUrl.toString(),
     code ? `https://www.ddinstagram.com/p/${code}/` : null,
     code ? `https://d.ddinstagram.com/p/${code}/` : null,
+    code ? `https://www.kkinstagram.com/p/${code}/` : null,
   ].filter(Boolean) as string[];
 
   for (const page of pages) {
@@ -239,13 +306,13 @@ export async function extractInstagram(pageUrl: URL): Promise<ExtractResult> {
         text.match(/property="og:title"[^>]+content="([^"]+)"/i)?.[1]?.trim() || title;
       title = nextTitle || title;
       harvestHtml(text, items, title);
-      if (items.length) break;
+      if (items.some((i) => i.kind === "video") || (items.length && !wantVideo)) break;
     } catch {
       /* next host */
     }
   }
 
-  if (!items.length && code) {
+  if (!items.some((i) => i.kind === "video") && code) {
     const id = shortcodeToId(code);
     if (id) await tryInfoApi(id, items, title);
   }
@@ -306,16 +373,20 @@ export async function extractThreads(pageUrl: URL): Promise<ExtractResult> {
 }
 
 function unescapeFb(s: string) {
-  return s
-    .replace(/\\u0025/g, "%")
-    .replace(/\\u0026/g, "&")
-    .replace(/\\u003d/g, "=")
-    .replace(/\\\//g, "/")
-    .replace(/&/g, "&");
+  return decodeEntities(
+    s
+      .replace(/\\u0025/g, "%")
+      .replace(/\\u0026/g, "&")
+      .replace(/\\u003d/g, "=")
+      .replace(/\\u003f/g, "?")
+      .replace(/\\\//g, "/"),
+  );
 }
 
 function isJunkFb(url: string) {
-  return /rsrc\.php|static\.xx\.fbcdn\.net\/rsrc|emoji\.php|safetycheck/i.test(url);
+  return /rsrc\.php|static\.xx\.fbcdn\.net\/rsrc|emoji\.php|safetycheck|hsts-pixel|\/safe_image\.php/i.test(
+    url,
+  );
 }
 
 function pushFb(
@@ -325,8 +396,9 @@ function pushFb(
   title: string,
   quality: string,
 ) {
-  if (!url || !url.startsWith("http") || isJunkFb(url)) return;
-  const clean = unescapeFb(url);
+  if (!url) return;
+  const clean = unescapeFb(url).trim();
+  if (!clean.startsWith("http") || isJunkFb(clean)) return;
   if (items.some((i) => i.url === clean)) return;
   const ext = extFromUrl(clean, kind === "image" ? "jpg" : "mp4");
   items.push({
@@ -359,10 +431,20 @@ function harvestFacebook(text: string, items: MediaItem[], title: string) {
       pushFb(items, "video", m[1], title, quality);
     }
   }
+
+  const decoded = unescapeFb(text);
+  for (const m of decoded.matchAll(/https:\/\/video[^"'\s<>]+?\.mp4[^"'\s<>]*/gi)) {
+    pushFb(items, "video", m[0], title, "HD");
+  }
+
   const ogVideo =
     text.match(/property="og:video(?::secure_url|:url)?"[^>]+content="([^"]+)"/i)?.[1] ||
     text.match(/content="([^"]+)"[^>]+property="og:video/i)?.[1];
   pushFb(items, "video", ogVideo, title, "source");
+
+  for (const m of decoded.matchAll(/"(?:full_image|image|photo_image)"\s*:\s*\{\s*"uri"\s*:\s*"([^"]+)"/g)) {
+    pushFb(items, "image", m[1], title, "original");
+  }
 
   const ogImage =
     text.match(/property="og:image"[^>]+content="([^"]+)"/i)?.[1] ||
@@ -371,72 +453,106 @@ function harvestFacebook(text: string, items: MediaItem[], title: string) {
     pushFb(items, "image", ogImage, title, "original");
   }
 
-  if (items.filter((i) => i.kind === "image").length === 0 && items.filter((i) => i.kind === "video").length === 0) {
-    const photos = [...text.matchAll(/https:\\\/\\\/scontent[^"]+\.(?:jpg|png|webp)/g)].map((m) => unescapeFb(m[0]));
+  if (items.length === 0) {
+    const photos = [...decoded.matchAll(/https:\/\/scontent[^"'\s]+?\.(?:jpg|png|webp)[^"'\s]*/gi)].map(
+      (m) => m[0],
+    );
     const ranked = photos
-      .filter((u) => !/s40x40|s50x50|s24x24|cp0_dst-jpg_s40/i.test(u))
+      .filter((u) => !/s40x40|s50x50|s24x24|cp0_dst-jpg_s40|p32x32|p36x36|_s\.jpg/i.test(u))
       .sort((a, b) => b.length - a.length);
-    for (const u of ranked.slice(0, 6)) {
+    for (const u of ranked.slice(0, 8)) {
       pushFb(items, "image", u, title, "original");
     }
   }
 }
 
+async function resolveFacebookUrl(url: URL): Promise<URL> {
+  const host = url.hostname.replace(/^www\./, "").toLowerCase();
+  const needs =
+    host === "fb.watch" ||
+    host === "fb.me" ||
+    /\/share\/[rpv]\//i.test(url.pathname) ||
+    /\/l\.php$/i.test(url.pathname);
+  if (!needs) return url;
+  try {
+    const res = await fetchOk(url.toString(), {
+      redirect: "follow",
+      headers: { "user-agent": UA.desktop, accept: "text/html" },
+      timeoutMs: 10000,
+    });
+    if (res.url) return new URL(res.url);
+  } catch {
+    /* keep */
+  }
+  return url;
+}
+
 export async function extractFacebook(pageUrl: URL): Promise<ExtractResult> {
+  const resolved = await resolveFacebookUrl(pageUrl);
   const items: MediaItem[] = [];
   let title = "Facebook";
+  const reelId =
+    resolved.pathname.match(/\/reel\/(\d+)/)?.[1] || pageUrl.pathname.match(/\/reel\/(\d+)/)?.[1];
+  const videoId =
+    resolved.searchParams.get("v") ||
+    pageUrl.searchParams.get("v") ||
+    resolved.pathname.match(/\/videos\/(\d+)/)?.[1];
+  const fbid =
+    resolved.searchParams.get("fbid") ||
+    pageUrl.searchParams.get("fbid") ||
+    resolved.pathname.match(/\/photos\/[^/]+\/(\d+)/)?.[1];
+
   const hrefs = Array.from(
     new Set(
       [
+        resolved.toString(),
         pageUrl.toString(),
-        pageUrl.pathname.match(/\/reel\/(\d+)/)
-          ? `https://www.facebook.com/reel/${pageUrl.pathname.match(/\/reel\/(\d+)/)?.[1]}/`
-          : "",
-        pageUrl.searchParams.get("v")
-          ? `https://www.facebook.com/watch/?v=${pageUrl.searchParams.get("v")}`
-          : "",
-        pageUrl.searchParams.get("fbid")
-          ? `https://www.facebook.com/photo.php?fbid=${pageUrl.searchParams.get("fbid")}`
-          : "",
+        reelId ? `https://www.facebook.com/reel/${reelId}/` : "",
+        videoId ? `https://www.facebook.com/watch/?v=${videoId}` : "",
+        videoId ? `https://www.facebook.com/facebook/videos/${videoId}/` : "",
+        fbid ? `https://www.facebook.com/photo.php?fbid=${fbid}` : "",
+        fbid ? `https://www.facebook.com/photo/?fbid=${fbid}` : "",
       ].filter(Boolean),
     ),
   );
 
   const pages = [
+    ...hrefs.flatMap((h) => [
+      `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(h)}&show_text=false`,
+      `https://www.facebook.com/plugins/post.php?href=${encodeURIComponent(h)}&show_text=true`,
+    ]),
     ...hrefs,
-    ...hrefs.map(
-      (h) =>
-        `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(h)}&show_text=false`,
-    ),
-    ...hrefs.map(
-      (h) => `https://www.facebook.com/plugins/post.php?href=${encodeURIComponent(h)}&show_text=true`,
-    ),
   ];
 
+  const uas = [UA.desktop, UA.bot];
   for (const page of pages) {
-    try {
-      const plugin = page.includes("/plugins/");
-      const { text } = await fetchText(page, {
-        headers: {
-          "user-agent": plugin ? UA.desktop : UA.bot,
-          accept: "text/html,application/xhtml+xml",
-        },
-        timeoutMs: 10000,
-      });
-      const next = text.match(/property="og:title"[^>]+content="([^"]+)"/i)?.[1]?.trim();
-      if (next && !/^(Facebook|connection_quality)$/i.test(next)) {
-        title = next.replace(/&#xb7;/g, "·").replace(/&/g, "&");
+    for (const ua of uas) {
+      try {
+        const { text } = await fetchText(page, {
+          headers: {
+            "user-agent": ua,
+            accept: "text/html,application/xhtml+xml",
+            referer: "https://www.facebook.com/",
+          },
+          timeoutMs: 10000,
+        });
+        const next = text.match(/property="og:title"[^>]+content="([^"]+)"/i)?.[1]?.trim();
+        if (next && !/^(Facebook|connection_quality|Log in|Error)$/i.test(next)) {
+          title = decodeEntities(next.replace(/&#xb7;/g, "·"));
+        }
+        harvestFacebook(text, items, title);
+        if (items.some((i) => i.kind === "video")) {
+          const videos = items.filter((i) => i.kind === "video");
+          items.length = 0;
+          items.push(...videos);
+          break;
+        }
+        if (items.some((i) => i.kind === "image") && !reelId && !videoId) break;
+      } catch {
+        /* next */
       }
-      harvestFacebook(text, items, title);
-      if (items.some((i) => i.kind === "video")) {
-        const videos = items.filter((i) => i.kind === "video");
-        items.length = 0;
-        items.push(...videos);
-        break;
-      }
-    } catch {
-      /* next */
     }
+    if (items.some((i) => i.kind === "video") || (items.length && !reelId && !videoId)) break;
   }
 
   if (!items.length) {

@@ -25,7 +25,7 @@ const HOST: Array<[RegExp, Platform]> = [
   [/(^|\.)soundcloud\.com$|(^|\.)on\.soundcloud\.com$/, "soundcloud"],
   [/(^|\.)bsky\.app$|(^|\.)bsky\.social$/, "bluesky"],
   [/(^|\.)twitch\.tv$|(^|\.)clips\.twitch\.tv$/, "twitch"],
-  [/(^|\.)facebook\.com$|(^|\.)fb\.watch$|(^|\.)fb\.com$|(^|\.)m\.facebook\.com$/, "facebook"],
+  [/(^|\.)facebook\.com$|(^|\.)fb\.watch$|(^|\.)fb\.com$|(^|\.)fb\.me$|(^|\.)m\.facebook\.com$/, "facebook"],
   [/(^|\.)wikipedia\.org$|(^|\.)wikimedia\.org$|(^|\.)wikidata\.org$/, "wikipedia"],
 ];
 

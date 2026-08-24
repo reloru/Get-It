@@ -219,10 +219,71 @@ export function pickJsonLdMedia(blocks: unknown[]) {
   return found;
 }
 
-export function absoluteUrl(href: string, base: string) {
-  try {
-    return new URL(href, base).toString();
-  } catch {
-    return href;
+export function extractJsonObject(text: string, needle: string): unknown | null {
+  const i = text.indexOf(needle);
+  if (i < 0) return null;
+  const start = text.indexOf("{", i);
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let j = start; j < text.length; j++) {
+    const c = text[j]!;
+    if (inStr) {
+      if (esc) {
+        esc = false;
+        continue;
+      }
+      if (c === "\\") {
+        esc = true;
+        continue;
+      }
+      if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === "{") depth += 1;
+    else if (c === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          return JSON.parse(text.slice(start, j + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
   }
+  return null;
 }
+
+export function isPlaceholderUrl(raw: string) {
+  const v = raw.trim();
+  return (
+    !v ||
+    /^\[URL\]$/i.test(v) ||
+    /^\[Shortcut Input\]$/i.test(v) ||
+    /^shortcut input$/i.test(v) ||
+    /^\{url\}$/i.test(v) ||
+    /^<url>$/i.test(v)
+  );
+}
+
+/** Read url= from a query string, stopping at access_token so unencoded YouTube links survive. */
+export function grabUrlFromSearch(search: string) {
+  const raw = search.startsWith("?") ? search.slice(1) : search;
+  const m = raw.match(/(?:^|&)url=([\s\S]*?)(?:&(?:access_token|token|prefer)=|$)/i);
+  if (!m?.[1]) return "";
+  let v = m[1].replace(/\+/g, " ");
+  try {
+    v = decodeURIComponent(v);
+  } catch {
+    /* already decoded */
+  }
+  return v.trim();
+}
+
+export function placeholderGrabMessage() {
+  return "The shortcut sent the placeholder [URL] instead of the shared link. In Get Contents of URL, delete the letters [URL] and insert Shortcut Input as a variable — it should look like a blue pill, not typed text.";
+}
+
