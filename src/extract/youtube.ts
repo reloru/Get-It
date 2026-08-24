@@ -59,30 +59,46 @@ type PlayerResponse = {
 
 const CLIENTS = [
   {
+    name: "ANDROID_VR",
+    clientId: "28",
+    ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+    ctx: {
+      clientName: "ANDROID_VR",
+      clientVersion: "1.65.10",
+      deviceMake: "Oculus",
+      deviceModel: "Quest 3",
+      androidSdkVersion: 32,
+      osName: "Android",
+      osVersion: "12L",
+      hl: "en",
+      gl: "US",
+    },
+  },
+  {
     name: "ANDROID",
     clientId: "3",
-    ua: "com.google.android.youtube/20.10.4 (Linux; U; Android 14) gzip",
+    ua: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
     ctx: {
       clientName: "ANDROID",
-      clientVersion: "20.10.4",
-      androidSdkVersion: 35,
+      clientVersion: "21.26.364",
+      androidSdkVersion: 30,
       hl: "en",
       gl: "US",
       osName: "Android",
-      osVersion: "14",
+      osVersion: "11",
     },
   },
   {
     name: "IOS",
     clientId: "5",
-    ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)",
+    ua: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
     ctx: {
       clientName: "IOS",
-      clientVersion: "20.10.4",
+      clientVersion: "21.26.4",
       deviceMake: "Apple",
       deviceModel: "iPhone16,2",
       osName: "iPhone",
-      osVersion: "18.1.0",
+      osVersion: "18.3.2",
       hl: "en",
       gl: "US",
     },
@@ -171,15 +187,27 @@ export async function extractYouTube(pageUrl: URL): Promise<ExtractResult> {
   if (!id) throw new ExtractError("invalid_url", "Couldn't find a YouTube video id in that link.");
 
   let data: PlayerResponse | null = null;
+  const merged: YtFormat[] = [];
+  const seenUrl = new Set<string>();
   for (const client of CLIENTS) {
     const next = await player(id, client);
-    const ok =
-      next?.playabilityStatus?.status === "OK" &&
-      ((next.streamingData?.formats?.length ?? 0) > 0 ||
-        (next.streamingData?.adaptiveFormats?.length ?? 0) > 0);
+    const formats = [
+      ...(next?.streamingData?.formats ?? []),
+      ...(next?.streamingData?.adaptiveFormats ?? []),
+    ].filter((f) => f.url);
+    const ok = next?.playabilityStatus?.status === "OK" && formats.length > 0;
     if (ok) {
-      data = next;
-      break;
+      if (!data) data = next;
+      for (const f of formats) {
+        if (seenUrl.has(f.url!)) continue;
+        seenUrl.add(f.url!);
+        merged.push(f);
+      }
+      const hasMuxed = merged.some((f) => {
+        const p = parseMime(f.mimeType);
+        return p.hasVideo && p.hasAudio;
+      });
+      if (hasMuxed && merged.length > 4) break;
     }
     if (!data) data = next;
   }
@@ -213,10 +241,12 @@ export async function extractYouTube(pageUrl: URL): Promise<ExtractResult> {
     ? thumbs.reduce((a, b) => ((a.width ?? 0) >= (b.width ?? 0) ? a : b)).url
     : undefined;
 
-  const raw = [
-    ...(data.streamingData?.formats ?? []),
-    ...(data.streamingData?.adaptiveFormats ?? []),
-  ].filter((f) => f.url);
+  const raw = merged.length
+    ? merged
+    : [
+        ...(data.streamingData?.formats ?? []),
+        ...(data.streamingData?.adaptiveFormats ?? []),
+      ].filter((f) => f.url);
 
   const items: MediaItem[] = [];
   const seen = new Set<string>();
@@ -236,7 +266,7 @@ export async function extractYouTube(pageUrl: URL): Promise<ExtractResult> {
       filename: `${slug(title)}-${q.replace(/\s+/g, "")}.${ext}`,
       ext,
       mime: f.mimeType?.split(";")[0],
-      quality: muxed ? q : parsed.hasVideo ? `${q} · video` : q,
+      quality: muxed ? `${q} · with sound` : parsed.hasVideo ? `${q} · video only` : q,
       width: f.width,
       height: f.height,
       bitrate: f.averageBitrate ?? f.bitrate,

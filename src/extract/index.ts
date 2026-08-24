@@ -7,6 +7,7 @@ import { extractReddit } from "./reddit";
 import { extractTikTok } from "./tiktok";
 import { extractTwitter } from "./twitter";
 import { ExtractError, type ExtractResult, type Prefer } from "./types";
+import { extractWikipedia } from "./wikipedia";
 import { extractYouTube } from "./youtube";
 
 export { ExtractError } from "./types";
@@ -48,24 +49,29 @@ export async function extract(rawUrl: string, _opts?: { prefer?: Prefer }): Prom
         return await extractBluesky(url);
       case "twitch":
         return await extractTwitch(url);
+      case "wikipedia":
+        return await extractWikipedia(url);
       case "direct":
-        return await extractDirect(url);
+        try {
+          return await extractDirect(url);
+        } catch (err) {
+          if (err instanceof ExtractError && err.code === "no_media") {
+            return await extractGeneric(url);
+          }
+          throw err;
+        }
       default:
-        if (isProbablyMediaUrl(url.href)) return await extractDirect(url);
+        if (isProbablyMediaUrl(url.href)) {
+          try {
+            return await extractDirect(url);
+          } catch {
+            /* page with a file-like path */
+          }
+        }
         return await extractGeneric(url);
     }
   } catch (err) {
-    if (err instanceof ExtractError) {
-      if (err.code === "no_media" && platform === "generic") {
-        throw err;
-      }
-      // Don't paper over dedicated extractors with Open Graph embeds
-      // (YouTube's og:video is the player, not a file).
-      if (platform !== "generic" && platform !== "direct" && err.code === "no_media") {
-        throw err;
-      }
-      throw err;
-    }
+    if (err instanceof ExtractError) throw err;
     throw new ExtractError("failed", err instanceof Error ? err.message : "Extract failed.");
   }
 }

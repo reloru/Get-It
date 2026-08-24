@@ -39,6 +39,10 @@ export async function extractDirect(pageUrl: URL): Promise<ExtractResult> {
   }
 
   const kind = kindFromMimeOrUrl(mime, pageUrl.toString());
+  const htmlish = Boolean(mime && /html|xml|javascript|json/i.test(mime.split(";")[0] ?? "") && !/^(image|video|audio)\//i.test(mime));
+  if (htmlish) {
+    throw new ExtractError("no_media", "That link is a web page, not a media file.");
+  }
   const ext = extFromMime(
     mime,
     extFromUrl(pageUrl.toString(), kind === "image" ? "jpg" : kind === "audio" ? "mp3" : "mp4"),
