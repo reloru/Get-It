@@ -9,7 +9,7 @@ import {
   UA,
 } from "./extract/http";
 import { ExtractError, baseMime, sniffMime, type Prefer } from "./shared/media";
-import { bookmarkletSource } from "./bookmarklet-source";
+import { bookmarkletSource, shortcutSource } from "./bookmarklet-source";
 import { pageHtml } from "./ui";
 
 export interface Env {
@@ -23,7 +23,7 @@ const HOP = new Set([
   "authorization", "content-encoding", "content-security-policy",
 ]);
 
-const PUBLIC_PATHS = new Set(["/", "/scan", "/shortcut", "/settings", "/health", "/bookmarklet.js"]);
+const PUBLIC_PATHS = new Set(["/", "/scan", "/shortcut", "/settings", "/health"]);
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -35,8 +35,8 @@ export default {
         return json({ ok: true, auth: Boolean(env.ACCESS_TOKEN), version: 2 });
       }
 
-      if (url.pathname === "/bookmarklet.js" && request.method === "GET") {
-        return new Response(bookmarkletSource, {
+      if ((url.pathname === "/bookmarklet.js" || url.pathname === "/shortcut.js") && request.method === "GET") {
+        return new Response(url.pathname === "/shortcut.js" ? shortcutSource : bookmarkletSource, {
           headers: {
             "content-type": "text/javascript; charset=utf-8",
             "cache-control": "public, max-age=300",
@@ -98,9 +98,10 @@ export default {
       }
 
       if (url.pathname === "/api/download" && request.method === "GET") {
+        const src = url.searchParams.get("src") ?? "";
         return await proxyDownload(
-          url.searchParams.get("src") ?? "",
-          url.searchParams.get("filename") ?? "download",
+          src,
+          url.searchParams.get("filename") || filenameFromUrl(src),
           request,
           url.searchParams.get("referer") ?? undefined,
         );
@@ -258,6 +259,23 @@ function cookieValue(cookie: string, name: string): string {
 /* ------------------------------------------------------------------ */
 /* Download proxy                                                      */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Derive a filename from the media URL itself.
+ *
+ * Callers that only have a URL — notably the iOS shortcut, which passes just
+ * `src` — would otherwise save every single file as literally "download".
+ */
+export function filenameFromUrl(src: string): string {
+  try {
+    const last = decodeURIComponent(new URL(src).pathname.split("/").filter(Boolean).pop() ?? "");
+    if (last && /\.[a-z0-9]{2,5}$/i.test(last)) return last;
+    if (last) return `${last}.bin`;
+  } catch {
+    /* fall through */
+  }
+  return "download";
+}
 
 function safeFilename(name: string): string {
   return (

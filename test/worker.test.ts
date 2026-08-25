@@ -126,6 +126,44 @@ describe("download proxy", () => {
   });
 });
 
+describe("filenames when only a src is supplied", () => {
+  // The iOS shortcut passes just `src`, so a bad default here saves every
+  // single file as literally "download".
+  it("takes the name from the URL path", async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(200).fill(0x41)]);
+    stubUpstream(jpeg, { status: 200, headers: { "content-type": "image/jpeg" } });
+    const res = await call(
+      `/api/download?src=${encodeURIComponent("https://cdn.example.com/a/b/Cat_opening_door.webm")}&access_token=s3cret`,
+    );
+    expect(res.headers.get("content-disposition")).toContain('filename="Cat_opening_door.webm"');
+  });
+
+  it("decodes percent-escapes in the path", async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(200).fill(0x41)]);
+    stubUpstream(jpeg, { status: 200, headers: { "content-type": "image/jpeg" } });
+    const res = await call(
+      `/api/download?src=${encodeURIComponent("https://cdn.example.com/My%20Photo%20(1).jpg")}&access_token=s3cret`,
+    );
+    expect(res.headers.get("content-disposition")).toContain("My Photo (1).jpg");
+  });
+
+  it("still honours an explicit filename", async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(200).fill(0x41)]);
+    stubUpstream(jpeg, { status: 200, headers: { "content-type": "image/jpeg" } });
+    const res = await call(
+      `/api/download?src=${encodeURIComponent("https://cdn.example.com/x.jpg")}&filename=chosen.jpg&access_token=s3cret`,
+    );
+    expect(res.headers.get("content-disposition")).toContain('filename="chosen.jpg"');
+  });
+
+  it("falls back to download only when the URL has no usable name", async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(200).fill(0x41)]);
+    stubUpstream(jpeg, { status: 200, headers: { "content-type": "image/jpeg" } });
+    const res = await call(`/api/download?src=${encodeURIComponent("https://cdn.example.com/")}&access_token=s3cret`);
+    expect(res.headers.get("content-disposition")).toContain('filename="download"');
+  });
+});
+
 describe("shortcut input diagnosis", () => {
   it("names the placeholder mistake when the shortcut sends [URL]", async () => {
     const res = await call("/api/grab?url=%5BURL%5D&access_token=s3cret");

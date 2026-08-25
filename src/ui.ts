@@ -196,14 +196,10 @@ function scanPage(origin: string) {
          video, and audio file the page is really showing, full-resolution where the CDN allows it.</p>
        <p style="margin:.9rem 0 .2rem"><a class="bm" id="bm" href="#">Get It</a></p>
        <p class="hint" id="bmhint"></p>
-       <details>
-         <summary>iPhone / iPad</summary>
-         <p class="hint">Safari cannot drag. Add any page as a bookmark, then edit that bookmark:
-           rename it <b>Get It</b> and replace its address with the code below. Then open a page,
-           tap the bookmarks icon, and tap Get It.</p>
-         <pre><code id="bmcode"></code></pre>
-         <button class="ghost" id="copybm" style="height:2.5rem">Copy bookmarklet</button>
-       </details>
+       <p class="hint">On iPhone or iPad, use the shortcut instead — Safari cannot drag, and the embedded
+         scanner is too large to paste comfortably into a bookmark's address field.
+         <a href="/shortcut">Shortcut B</a> runs the identical scanner through the
+         <b>Run JavaScript on Web Page</b> action.</p>
      </div>
 
      <div class="card" style="margin-top:.8rem">
@@ -219,24 +215,30 @@ function scanPage(origin: string) {
      </div>
      <div id="out"></div>`,
     `
-const bm = document.getElementById("bm"), bmcode = document.getElementById("bmcode"),
-      bmhint = document.getElementById("bmhint"), out = document.getElementById("out");
+const bm = document.getElementById("bm"), bmhint = document.getElementById("bmhint"),
+      out = document.getElementById("out");
+// The whole scanner is inlined into the bookmarklet rather than pulled from a
+// <script src>. Content-Security-Policy blocks injected external scripts on a
+// lot of large sites, which is exactly where you want this to work.
+let BUNDLE = "";
 function bookmarklet(){
+  if (!BUNDLE) return "";
   const cfg = JSON.stringify({ origin: ORIGIN, token: store.token });
-  return "javascript:(function(){var s=document.createElement('script');s.src='" + ORIGIN +
-    "/bookmarklet.js?v=2';s.onload=function(){window.__getIt(" + cfg + ")};document.body.appendChild(s)})()";
+  return "javascript:" + encodeURIComponent("(function(){" + BUNDLE + ";window.__getIt(" + cfg + ")})()");
 }
 function refreshBm(){
   const code = bookmarklet();
+  if (!code) { bmhint.textContent = "Loading the scanner…"; return; }
   bm.href = code;
-  bmcode.textContent = code;
-  bmhint.innerHTML = store.token
-    ? "Your access token is baked in, so downloads route through the Worker (that is what gets past hotlink blocks)."
-    : 'No token saved. It still scans, but downloads go direct. Add one in <a href="/settings">Settings</a> and reload for the reliable path.';
+  bmhint.innerHTML = (store.token
+    ? "Your access token is baked in, so downloads route through the Worker — that is what gets past hotlink blocking. "
+    : 'No token saved, so downloads go direct and some sites will refuse them. Add one in <a href="/settings">Settings</a> and reload. ')
+    + "The link is around " + Math.round(code.length / 1024) + " KB because the scanner is embedded in it.";
 }
 refreshBm();
-bm.onclick = e => { e.preventDefault(); alert("Drag this button to your bookmarks bar — clicking it here does nothing."); };
-document.getElementById("copybm").onclick = () => navigator.clipboard.writeText(bookmarklet()).then(() => alert("Copied."));
+fetch("/bookmarklet.js").then(r => r.text()).then(t => { BUNDLE = t; refreshBm(); })
+  .catch(() => { bmhint.textContent = "Could not load the scanner from this Worker."; });
+bm.onclick = e => { e.preventDefault(); alert("Drag this button to your bookmarks bar. Clicking it here does nothing."); };
 
 const hf = document.getElementById("hf"), ht = document.getElementById("ht"),
       hu = document.getElementById("hu"), hs = document.getElementById("hs"), hgo = document.getElementById("hgo");
@@ -268,31 +270,159 @@ function shortcutPage(origin: string) {
   return shell(
     origin,
     "shortcut",
-    `<p class="kicker">iOS</p>
-     <h1>Share, save, done.</h1>
-     <p class="lede">One tap from the share sheet to a file in Photos or Files. This only covers links whose
-       media the server can reach — see <a href="/scan">Scan</a> for everything else.</p>
-     <div class="steps">
-       <div class="step"><div class="n">Step 1</div><h2>New shortcut, Share Sheet on</h2>
-         <p class="muted">Shortcuts → + → ⓘ → <b>Show in Share Sheet</b>. Accepted types: <b>URLs</b>, <b>Text</b>, <b>Safari web pages</b>. Turn everything else off.</p></div>
-       <div class="step"><div class="n">Step 2</div><h2>Get Contents of URL</h2>
-         <p class="muted">Type this address literally. Do <b>not</b> put a variable pill in the address field.</p>
-         <p><code id="ep"></code></p></div>
-       <div class="step"><div class="n">Step 3</div><h2>Add the header</h2>
-         <p class="muted">On that action: <b>Show More</b> → <b>Headers</b> → <b>+</b>.
-           Key <code>X-Grab-Url</code>, and for the value insert <b>Shortcut Input</b> as a variable.
-           It must appear as a blue pill. Typed text like <code>[URL]</code> is the single most common mistake.</p></div>
-       <div class="step"><div class="n">Step 4</div><h2>Save File</h2>
-         <p class="muted">Add <b>Save File</b> (ask where to save, off) or <b>Save to Photo Album</b>. Done.</p></div>
-       <div class="step"><div class="n">Optional</div><h2>Force audio or image</h2>
-         <p class="muted">Append <code>&amp;prefer=audio</code> or <code>&amp;prefer=image</code> to the address for a second shortcut.</p></div>
+    `<p class="kicker">iOS Shortcuts</p>
+     <h1>Two shortcuts.</h1>
+     <p class="lede">One saves the media behind a link you share. The other reads the page you are looking at,
+       in Safari, with your session. They are separate because they hit different walls — build whichever you need,
+       or both.</p>
+
+     <div class="card" style="margin-top:1.4rem">
+       <h2>A · Save from a shared link</h2>
+       <p class="muted">Works from any app's share sheet. The Worker fetches the link and streams back one file.
+         It cannot see anything that needs your login or is drawn by JavaScript — that is shortcut B.</p>
+
+       <div class="steps">
+         <div class="step"><div class="n">1 · New shortcut</div>
+           <p class="muted">Shortcuts app → <b>+</b> → tap <b>ⓘ</b> (Details) → turn on <b>Show in Share Sheet</b>.
+             Under <b>Share Sheet Types</b>, leave only <b>URLs</b>, <b>Text</b>, and <b>Safari web pages</b> on.</p></div>
+
+         <div class="step"><div class="n">2 · Get Contents of URL</div>
+           <p class="muted">Add the action. Its URL field starts out empty, showing the grey placeholder word
+             <i>URL</i>. Tap it and type this address in — all one line, nothing else in the field:</p>
+           <pre><code id="ep"></code></pre>
+           <p class="hint">Do not drag a variable into this field. The shared link does not go here — it goes in
+             the header in the next step.</p></div>
+
+         <div class="step"><div class="n">3 · The header</div>
+           <p class="muted">On that same action tap <b>Show More</b> → <b>Headers</b> → <b>+</b>.
+             Type <code>X-Grab-Url</code> as the key. For the value, tap the field, then pick
+             <b>Shortcut Input</b> from the variable bar above the keyboard.</p>
+           <p class="hint">It has to end up as a blue pill that reads <i>Shortcut Input</i>. If you typed the
+             letters instead, the Worker will tell you so by name rather than saving a broken file.</p></div>
+
+         <div class="step"><div class="n">4 · Save it</div>
+           <p class="muted">Add <b>Save File</b> and turn <b>Ask Where to Save</b> off, or add
+             <b>Save to Photo Album</b> for camera-roll items.</p></div>
+
+         <div class="step"><div class="n">Optional</div>
+           <p class="muted">Make copies with <code>&amp;prefer=audio</code> or <code>&amp;prefer=image</code>
+             appended to the address to force what gets picked.</p></div>
+       </div>
+       <p class="hint">To use it: open a post, tap <b>Share</b>, pick your shortcut.</p>
      </div>
-     <div class="warn" style="margin-top:1rem">If a grab fails, the Worker replies with JSON explaining exactly why
-       instead of saving a broken file. Add a <b>Show Result</b> action after Get Contents while you are setting this up.</div>`,
+
+     <div class="card" style="margin-top:.8rem">
+       <h2>B · Scan the page you're on <span class="tag">Safari only</span></h2>
+       <p class="muted">This runs the Get It scanner inside the Safari page itself, so it sees the rendered DOM
+         and whatever you are logged into. It is the phone version of the bookmarklet, and it is the only route
+         on iOS that can reach content a logged-out server cannot.</p>
+       <div class="warn"><b>Where this works.</b> Apple's constraint is about the input <i>type</i>, not the
+         share sheet: a "Safari web page" item is something only Safari hands out.
+         <br><br>
+         Share from <b>Safari</b> → you get a page → this works.<br>
+         Share from the <b>Instagram / X / TikTok app</b> → you get a plain URL, not a page → the action receives
+         nothing and the shortcut does nothing.<br>
+         Run it from the Shortcuts app's play button or the Home Screen → same, nothing.
+         <br><br>
+         So for an app: share the post to <b>Safari</b> (or copy the link and open it there) and run this from
+         Safari's share sheet. Or use shortcut A on the link, which works from any app but is limited to what a
+         logged-out server can fetch.</div>
+
+       <div class="steps">
+         <div class="step"><div class="n">1 · New shortcut</div>
+           <p class="muted">Shortcuts → <b>+</b> → <b>ⓘ</b> → <b>Show in Share Sheet</b> on. Under
+             <b>Share Sheet Types</b> turn everything off except <b>Safari web pages</b>, so it only offers itself
+             where it can actually work.</p></div>
+
+         <div class="step"><div class="n">2 · Run JavaScript on Web Page</div>
+           <p class="muted">Add the action. Leave its input as <b>Shortcut Input</b>. Tap the code area, select
+             the placeholder text, and paste the scanner in its place.</p>
+           <div class="row"><button id="copyjs">Copy the scanner</button><span class="muted" id="jssize"></span></div>
+           <p class="hint">It is a big paste — that is the whole scanner, inlined on purpose. Loading it from a
+             URL would be blocked by the content-security policy on a lot of sites, which is precisely where you
+             would want it.</p></div>
+
+         <div class="step"><div class="n">3 · Get Dictionary Value</div>
+           <p class="muted">The scanner returns a dictionary. Add <b>Get Dictionary Value</b>, set
+             <b>Get</b> to <b>Value</b>, and set <b>Key</b> to one of:</p>
+           <p class="muted"><code>urls</code> every file it found · <code>images</code> · <code>videos</code> ·
+             <code>audio</code> · <code>best</code> just the single best file · <code>notes</code> what it
+             could not reach and why</p>
+           <p class="hint">Using <code>best</code>? Skip step 4 — you have one URL, not a list.</p>
+           <p class="hint"><code>images</code> is the most reliable list. <code>urls</code> includes every
+             candidate found in the page, and a few of those are variants a site advertises but never actually
+             generated. Those come back as a small JSON error rather than a file, so looping over
+             <code>urls</code> can leave a couple of junk <code>.json</code> files behind.</p></div>
+
+         <div class="step"><div class="n">4 · Repeat with Each</div>
+           <p class="muted">Add <b>Repeat with Each</b>, with the Dictionary Value as its input.
+             Steps 5–7 go inside the loop.</p></div>
+
+         <div class="step"><div class="n">5 · URL Encode</div>
+           <p class="muted">Add <b>URL Encode</b>. Input: <b>Repeat Item</b>.</p></div>
+
+         <div class="step"><div class="n">6 · Text</div>
+           <p class="muted">Add a <b>Text</b> action. Type this address, then insert the
+             <b>URL Encoded Text</b> variable right at the end, after the <code>=</code>:</p>
+           <pre><code id="dl"></code></pre>
+           <p class="hint">Routing the download through the Worker is what gets past hotlink blocking —
+             it sends the page as the referer. Pointing Get Contents of URL straight at the media URL works
+             for plain sites and fails on Instagram, Facebook, and X.</p></div>
+
+         <div class="step"><div class="n">7 · Get Contents of URL, then Save File</div>
+           <p class="muted">Add <b>Get Contents of URL</b> with the <b>Text</b> from step 6 as its address —
+             method GET, no headers needed, the token is already in the address. Then <b>Save File</b> with
+             <b>Ask Where to Save</b> off, or <b>Save to Photo Album</b>.</p></div>
+       </div>
+       <p class="hint">To use it: open the page in <b>Safari</b>, tap <b>Share</b>, pick your shortcut.</p>
+     </div>
+
+     <div class="card" style="margin-top:.8rem">
+       <h2>C · No setup at all</h2>
+       <p class="muted">Apple ships two actions that need neither this Worker nor a token:
+         <b>Get Contents of Webpage</b> followed by <b>Get Images from Input</b>, then
+         <b>Save to Photo Album</b>. That is worth knowing about.</p>
+       <p class="muted">It only returns images, only the ones Apple's own extraction finds, and at whatever size
+         the page happened to reference. Get It's scanner reads srcset, lazy-load attributes, CSS backgrounds,
+         shadow DOM, and embedded JSON, then upgrades known CDN thumbnails to the original file. Use C when you
+         want something quick, B when C came back thin.</p>
+     </div>
+
+     <div class="warn" style="margin-top:1rem">While you are building either one, add a <b>Show Result</b> action
+       at the end. Every failure from this Worker is readable JSON saying what went wrong and what to do —
+       it never saves a broken file, so a silent shortcut means an action above it is misconfigured.</div>`,
     `
 const ep = document.getElementById("ep");
-function refresh(){ ep.textContent = ORIGIN + "/api/grab?access_token=" + (store.token || "YOUR_TOKEN"); }
+const dl = document.getElementById("dl");
+function refresh(){
+  const t = store.token || "YOUR_TOKEN";
+  ep.textContent = ORIGIN + "/api/grab?access_token=" + t;
+  dl.textContent = ORIGIN + "/api/download?access_token=" + t + "&src=";
+}
 refresh();
+if (!store.token) {
+  const n = document.createElement("div");
+  n.className = "warn";
+  n.innerHTML = 'These addresses say YOUR_TOKEN because no token is saved in this browser. Add it in <a href="/settings">Settings</a> and reload, and they will be filled in ready to copy.';
+  document.querySelector("main").insertBefore(n, document.querySelector(".card"));
+}
+const copy = document.getElementById("copyjs");
+const size = document.getElementById("jssize");
+let cached = "";
+fetch("/shortcut.js").then(r => r.text()).then(t => {
+  cached = t;
+  size.textContent = Math.round(t.length / 1024) + " KB";
+}).catch(() => { size.textContent = "(load failed — open /shortcut.js directly)"; });
+copy.onclick = async () => {
+  if (!cached) { alert("Still loading — try again in a second."); return; }
+  try {
+    await navigator.clipboard.writeText(cached);
+    copy.textContent = "Copied";
+    setTimeout(() => (copy.textContent = "Copy the scanner"), 1500);
+  } catch {
+    window.open("/shortcut.js", "_blank");
+  }
+};
 `,
   );
 }

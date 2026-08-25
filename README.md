@@ -99,7 +99,8 @@ Two extra suites, both opt-in because they need the network or a browser:
 
 ```bash
 npm run test:live      # hits real sites; asserts the UA and JS-render behaviour above
-npm run test:browser   # loads the built bookmarklet into Chromium and checks all 24 collectors
+npm run test:browser   # runs both in real Chromium: all 24 bookmarklet collectors,
+                       # and the Shortcuts payload's dictionary shape
 ```
 
 ---
@@ -116,29 +117,50 @@ All `/api/*` routes need `Authorization: Bearer <ACCESS_TOKEN>` or `?access_toke
 | `GET /api/download?src=&filename=&referer=` | streams one chosen file |
 | `POST /api/scan-html` `{html, url}` | scans HTML you pasted |
 | `GET /health` | `{ok:true}`, no auth |
-| `GET /bookmarklet.js` | the in-page scanner bundle, no auth |
+| `GET /bookmarklet.js` | the scanner plus its picker panel, no auth |
+| `GET /shortcut.js` | the scanner alone, returns a dictionary via `completion()`, no auth |
 
 Failures return JSON with a `code`, a `message`, and usually a `hint` — **they never save a file**. The previous build attached whatever the upstream returned, so a 403 error page got written to your camera roll as a `.mp4`.
 
 ---
 
-## iOS shortcut
+## iOS shortcuts
 
-1. **Show in Share Sheet** on. Accept **URLs**, **Text**, **Safari web pages**.
-2. **Get Contents of URL** → type `https://get-it.<you>.workers.dev/api/grab?access_token=TOKEN` literally. No variable pill in the address.
-3. **Show More → Headers →** key `X-Grab-Url`, value = **Shortcut Input** inserted as a *variable* (a blue pill). Typed text like `[URL]` is the most common mistake, and the Worker will tell you so by name if you make it.
-4. **Save File** or **Save to Photo Album**.
+Two of them, because they reach different things. Full click-by-click steps are on **`/shortcut`** in the deployed app, with your token already filled in.
 
-Add `&prefer=audio` or `&prefer=image` for variant shortcuts.
+### A · Save from a shared link
 
----
+Works from any app's share sheet. **Get Contents of URL** pointed at `/api/grab?access_token=…`, with the shared link passed in an `X-Grab-Url` header (insert **Shortcut Input** as a variable — a blue pill, not typed text), then **Save File**. Add `&prefer=audio` or `&prefer=image` for variants.
+
+Limited to what a logged-out server can fetch.
+
+### B · Scan the page you're on
+
+**Run JavaScript on Web Page** runs the same scanner the bookmarklet uses, inside the Safari page, with your session. It returns a dictionary — `urls`, `images`, `videos`, `audio`, `best`, `notes` — which **Get Dictionary Value** → **Repeat with Each** → **URL Encode** → **Get Contents of URL** on `/api/download?src=…` → **Save File** turns into files.
+
+**This is Safari-only, and that is Apple's constraint, not ours.** A "Safari web page" is an item type only Safari produces:
+
+| Shared from | Shortcuts receives | Recipe B |
+| --- | --- | --- |
+| Safari | a Safari web page | works |
+| Instagram / X / TikTok app | a plain URL | receives nothing, does nothing |
+| Shortcuts app play button, Home Screen | nothing | does nothing |
+
+So for an app: share the post to Safari (or copy the link and open it there), then run B from Safari's share sheet. Set the shortcut's Share Sheet Types to **Safari web pages only** so it stops offering itself where it cannot work.
+
+`/api/download` derives the filename from the URL when you don't pass one, so B does not need an extra action to name files.
+
+### C · No setup at all
+
+Apple's own **Get Contents of Webpage** → **Get Images from Input** → **Save to Photo Album** needs neither this Worker nor a token. It only returns images, only the ones Apple's extraction finds, at whatever size the page referenced. Worth knowing; use B when C comes back thin.
 
 ## Layout
 
 ```
 src/shared/     media types, magic-byte sniffing, CDN upgrade rules, HTML primitives
                 — shared verbatim by the browser and Worker halves
-src/inpage/     the in-page scanner and its overlay UI (bundled to /bookmarklet.js)
+src/inpage/     the in-page scanner, its overlay UI (/bookmarklet.js), and the
+                iOS Shortcuts payload (/shortcut.js) — one scanner, two front ends
 src/extract/    server-side: page scanner, direct files, per-platform extractors
 src/index.ts    Worker routes, auth, download proxy
 src/ui.ts       the Worker's own pages

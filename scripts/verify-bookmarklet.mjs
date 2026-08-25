@@ -7,10 +7,11 @@
  */
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { readBundle } from "./read-bundle.mjs";
+import { findChrome } from "./find-chrome.mjs";
 
-const raw = readFileSync("src/bookmarklet-source.ts", "utf8");
-const code = JSON.parse(raw.slice(raw.indexOf("= ") + 2, raw.lastIndexOf(";")));
+const code = readBundle("bookmarkletSource");
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAMgAAADICAIAAAAiOjnJAAABeElEQVR42u3SMQ0AAAgEsVeHMDQhEBMMDE2q4HKpHjgXCTAWxsJYYCyMhbHAWBgLY4GxMBbGAmNhLIwFxsJYGAuMhbEwFhgLY2EsMBbGwlhgLIyFscBYGAtjgbEwFsYCY2EsjAXGwlgYC4yFsTAWGAtjYSwwFsbCWGAsjIWxwFgYC2OBsTAWxgJjYSyMBcbCWBgLjIWxMBYYC2NhLDAWxsJYYCyMhbHAWBgLY4GxMBbGAmNhLIyFsVTAWBgLY4GxMBbGAmNhLIwFxsJYGAuMhbEwFhgLY2EsMBbGwlhgLIyFscBYGAtjgbEwFsYCY2EsjAXGwlgYC4yFsTAWGAtjYSwwFsbCWGAsjIWxwFgYC2OBsTAWxgJjYSyMBcbCWBgLjIWxMBYYC2NhLDAWxsJYYCyMhbHAWBgLY4GxMBbGAmNhLIwFxsJYGAtjqYCxMBbGAmNhLIwFxsJYGAuMhbEwFhgLY2EsMBbGwlhgLIyFscBYGAtjgbH4ZgHTqvyKw+KRzwAAAABJRU5ErkJggg==", "base64"); // a real 200x200 image, so naturalWidth is realistic
 const onePixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
@@ -31,37 +32,8 @@ const server = createServer((req, res) => {
 await new Promise(r => server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-/** Locate a Chromium: $CHROME_PATH, a Playwright install, or a system browser. */
-function findChrome() {
-  const globs = [
-    "/opt/pw-browsers/chromium-*/chrome-linux/chrome",
-    process.env.HOME + "/.cache/ms-playwright/chromium-*/chrome-linux/chrome",
-  ];
-  for (const g of globs) {
-    const dir = g.slice(0, g.indexOf("*"));
-    const tail = g.slice(g.indexOf("*") + 1);
-    const parent = dir.slice(0, dir.lastIndexOf("/"));
-    const prefix = dir.slice(dir.lastIndexOf("/") + 1);
-    let entries = [];
-    try {
-      entries = readdirSync(parent);
-    } catch {
-      continue;
-    }
-    for (const e of entries) {
-      if (!e.startsWith(prefix)) continue;
-      const candidate = parent + "/" + e + tail;
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  for (const p of ["/usr/bin/chromium", "/usr/bin/google-chrome", "/usr/bin/chromium-browser"]) {
-    if (existsSync(p)) return p;
-  }
-  throw new Error("No Chromium found. Set CHROME_PATH to a Chrome or Chromium binary.");
-}
-
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH ?? findChrome(),
+  executablePath: findChrome(),
   args: ["--no-sandbox", "--disable-dev-shm-usage"],
 });
 const page = await browser.newPage();
