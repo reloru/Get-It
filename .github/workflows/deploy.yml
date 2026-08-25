@@ -3,6 +3,7 @@ name: Deploy
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -13,11 +14,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy to Cloudflare Workers
+  check:
+    name: Typecheck and test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Build the in-page bundle
+        run: npm run build:inpage
+      - name: Fail if the committed bundle is stale
+        run: git diff --exit-code -- src/bookmarklet-source.ts
+      - run: npm run typecheck
+      - run: npm test
+
+  deploy:
+    name: Deploy to Cloudflare Workers
+    needs: check
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build:inpage
+
       - name: Require Cloudflare secrets
         env:
           CF_KEY: ${{ secrets.CF_KEY }}
@@ -28,21 +55,18 @@ jobs:
           [ -z "$CF_ID" ] && missing="$missing CF_ID"
           if [ -n "$missing" ]; then
             echo "::error::Missing GitHub Actions secrets:$missing"
-            echo "Add them at Settings → Secrets and variables → Actions on reloru/Get-It."
+            echo "Add them under Settings -> Secrets and variables -> Actions."
             echo "CF_ID = Cloudflare account id. CF_KEY = API token with Workers Scripts Edit."
             exit 1
           fi
-          echo "Cloudflare secrets are present."
+
       - name: Deploy via Wrangler
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CF_KEY }}
           accountId: ${{ secrets.CF_ID }}
-          wranglerVersion: "4.34.0"
           command: deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_KEY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ID }}
+
       - name: Sync ACCESS_TOKEN
         env:
           ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
@@ -50,7 +74,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ID }}
         run: |
           if [ -z "$ACCESS_TOKEN" ]; then
-            echo "ACCESS_TOKEN is not a GitHub secret yet. Worker is deployed but /api stays locked until you add it and re-run."
+            echo "::warning::ACCESS_TOKEN is not set. The Worker is deployed but every /api route stays locked."
             exit 0
           fi
-          printf '%s' "$ACCESS_TOKEN" | npx --yes wrangler@4.34.0 secret put ACCESS_TOKEN --name get-it
+          printf '%s' "$ACCESS_TOKEN" | npx --yes wrangler secret put ACCESS_TOKEN --name get-it

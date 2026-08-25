@@ -1,0 +1,27 @@
+{
+  "name": "get-it",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal media grabber: an in-page scanner plus a Cloudflare Worker.",
+  "scripts": {
+    "build:inpage": "node scripts/build-inpage.mjs",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.inpage.json",
+    "test": "vitest run",
+    "test:live": "LIVE=1 vitest run test/live.test.ts",
+    "check": "npm run build:inpage && npm run typecheck && npm run test",
+    "dev": "npm run build:inpage && wrangler dev",
+    "deploy": "npm run build:inpage && wrangler deploy",
+    "test:browser": "node scripts/verify-bookmarklet.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260820.1",
+    "esbuild": "^0.24.0",
+    "happy-dom": "^20.11.6",
+    "playwright-core": "^1.62.1",
+    "typescript": "^5.6.3",
+    "undici": "^8.10.0",
+    "vitest": "^2.1.8",
+    "wrangler": "^4.34.0"
+  }
+}
