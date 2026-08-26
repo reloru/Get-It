@@ -10,6 +10,24 @@
 
 export type Upgrade = { url: string; rule: string };
 
+/**
+ * Query parameters that authenticate the rest of the query string.
+ *
+ * Reddit's preview CDN, S3 presigned URLs, and most image proxies sign the
+ * parameters they serve. Removing a `width=` from a signed URL does not give
+ * you a bigger image, it gives you a guaranteed 403 — and one that then
+ * outranks the working URL, because it looks like an "original". Any rule that
+ * edits the query string has to leave signed URLs alone.
+ */
+const SIGNATURE_PARAM = /^(s|sig|signature|hmac|token|st|se|expires?|x-amz-signature|x-amz-credential|_nc_sig|oh|oe)$/i;
+
+function isSigned(u: URL): boolean {
+  for (const key of u.searchParams.keys()) {
+    if (SIGNATURE_PARAM.test(key)) return true;
+  }
+  return false;
+}
+
 /** Ordered: first match wins. Each returns the upgraded URL, or null to skip. */
 const RULES: Array<{ name: string; test: RegExp; apply: (u: URL) => string | null }> = [
   {
@@ -75,6 +93,7 @@ const RULES: Array<{ name: string; test: RegExp; apply: (u: URL) => string | nul
     name: "wp-photon",
     test: /(^|\.)(wp\.com|files\.wordpress\.com)$|\/wp-content\//i,
     apply: (u) => {
+      if (isSigned(u)) return null;
       const n = new URL(u.toString());
       let touched = false;
       for (const k of ["w", "h", "resize", "fit", "crop", "quality", "strip", "ssl", "zoom"]) {
@@ -97,6 +116,7 @@ const RULES: Array<{ name: string; test: RegExp; apply: (u: URL) => string | nul
     name: "shopify-size",
     test: /(^|\.)(shopify\.com|shopifycdn\.com|myshopify\.com)$/i,
     apply: (u) => {
+      if (isSigned(u)) return null;
       const n = new URL(u.toString());
       const m = n.pathname.match(/^(.*?)_(?:\d{2,5}x\d{0,5}|x\d{2,5}|\d{2,5}x)(?:@\dx)?(\.[a-z0-9]{2,5})$/i);
       if (!m) return null;
@@ -147,6 +167,7 @@ const RULES: Array<{ name: string; test: RegExp; apply: (u: URL) => string | nul
     name: "generic-resize-query",
     test: /./,
     apply: (u) => {
+      if (isSigned(u)) return null;
       const n = new URL(u.toString());
       const drop = ["width", "height", "w", "h", "size", "resize", "fit", "quality", "q", "dpr", "format_quality"];
       let touched = false;

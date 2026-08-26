@@ -209,3 +209,19 @@ export function sniffMime(head: Uint8Array): string | null {
   if (text.startsWith("<svg") || (text.startsWith("<?xml") && text.includes("<svg"))) return "image/svg+xml";
   return null;
 }
+
+/**
+ * A .m3u8 or .mpd is a playlist of segments, not something you can hand to
+ * Photos. Joining it needs ffmpeg, which a Worker does not have — so label it
+ * rather than offering it as the download and letting it save as junk.
+ */
+export function noteManifests(items: MediaItem[]): MediaItem[] {
+  return items.map((item) =>
+    item.note || (item.ext !== "m3u8" && item.ext !== "mpd")
+      ? item
+      : {
+          ...item,
+          note: "Streaming manifest, not a file — it lists segments that need ffmpeg to join into something playable.",
+        },
+  );
+}

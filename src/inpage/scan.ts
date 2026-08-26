@@ -50,6 +50,8 @@ type Raw = {
   note?: string;
   mime?: string;
   filenameHint?: string;
+  /** Set when an upgrade rule identified this as the source file. */
+  original?: boolean;
 };
 
 const DEFAULTS: Required<ScanOptions> = { minPixels: 100, limit: 500, includeHidden: true };
@@ -422,7 +424,7 @@ function toItem(raw: Raw, index: number, title: string, pageUrl: string): MediaI
     height: raw.height,
     hasAudio: kind !== "image",
     hasVideo: kind === "video",
-    original: false,
+    original: raw.original ?? false,
     via: raw.via,
     referer: pageUrl,
     note: raw.note,
@@ -498,8 +500,18 @@ export function scanDocument(doc: Document, options: ScanOptions = {}): ScanPayl
     if (r.url.startsWith("data:") || r.url.startsWith("blob:")) continue;
     for (const up of upgradeCandidates(r.url)) {
       const key = normalizeForDedupe(up.url);
-      if (bucket.has(key)) continue;
-      withUpgrades.push({ ...r, url: up.url, via: `${r.via}→${up.rule}`, width: undefined, height: undefined });
+      const existing = bucket.get(key);
+      if (existing) {
+        // We already found the file this rule points at, elsewhere in the page.
+        // That is proof it is the original — and it inherits what we learned
+        // about its own thumbnail, so it does not lose on score for having no
+        // dimensions of its own.
+        existing.original = true;
+        existing.width ??= r.width;
+        existing.height ??= r.height;
+        continue;
+      }
+      withUpgrades.push({ ...r, url: up.url, via: `${r.via}→${up.rule}`, original: true });
     }
   }
 

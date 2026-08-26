@@ -54,12 +54,41 @@ There is also **`/scan` → "Paste the page source"**: copy a page's HTML (⌘�
 
 ---
 
+## Platform support, measured
+
+Every one of these was run end to end — extract, then actually fetch the file. "Extracts" is not the test; producing a playable file is.
+
+| Platform | Extracts | Downloads | Notes |
+| --- | --- | --- | --- |
+| Wikipedia / Commons | ✅ | ✅ | 227 items on one article |
+| Twitter / X | ✅ | ✅ | public tweets, via the syndication API |
+| Facebook | ✅ | ✅ | **public** videos and reels, via the embed player |
+| SoundCloud | ✅ | ✅ | |
+| Reddit | ✅ | ✅ | via old.reddit; the JSON API 403s datacenter IPs |
+| TikTok | ✅ | ✅ | via the generic page scan |
+| Vimeo | ✅ | ⚠️ | HLS manifest only — labelled, not offered as a file |
+| YouTube | ✅ | ❌ 403 | see below |
+| Instagram | ❌ | — | needs your session |
+| Threads | ❌ | — | needs your session |
+
+Instagram, Threads, and (for anything non-public) Facebook have **no server-side extractor on purpose**. A logged-out datacenter request cannot see a post you can only see because you are signed in, and no amount of impersonation changes that. Those links skip straight to a page scan and then tell you to use the bookmarklet or shortcut B, which read the page with your actual session.
+
+TikTok is worth calling out: deleting its bespoke extractor *improved* it. The hand-written version returned a 512-byte stub; the generic page scan returns a playable mp4.
+
+### YouTube
+
+Extraction works and returns real format URLs. Two things stop it being useful from a server:
+
+1. **The URLs are bound to the requesting IP and session**, so downloading one from the Worker returns 403.
+2. **Quality and audio are separate streams.** Of 27 formats, exactly **one** is muxed — 360p. The other 22 video streams are silent. Joining them needs ffmpeg, which a Worker does not have.
+
+So it is 360p-with-sound or silent-1080p, and both 403 anyway. Use `yt-dlp` locally for YouTube.
+
 ## What it will not do
 
-- **DRM.** Netflix, Spotify, Disney+, Apple TV+, Audible and similar use Widevine/FairPlay/PlayReady. Get It does not touch protected content and there is no plan to add it.
-- **Native apps.** Nothing running on a server or in a browser can read another app's screen. The share sheet gives you a *link*, and from there the normal limits apply.
-- **YouTube video reliably.** Extraction works and returns real format URLs, but the download 403s from any server that did not originate the session. Use the bookmarklet, or `yt-dlp` locally.
-- **Live streams.** HLS/DASH manifests are listed, but reassembling segments into a file needs ffmpeg, which a Worker does not have.
+- **DRM.** Netflix, Spotify, Disney+, Apple TV+, Audible use Widevine/FairPlay/PlayReady. Get It does not touch protected content and there is no plan to add it.
+- **Native app screens.** Nothing on a server or in a browser can read another app's screen. The share sheet gives you a *link*, and from there the limits above apply.
+- **Live streams.** HLS/DASH manifests are listed and labelled, but reassembling segments needs ffmpeg.
 - **MediaSource (`blob:`) video.** The player builds the file in JavaScript from segment requests, so there is no single URL. The scanner reports these explicitly instead of handing you a dead link.
 
 Only use it on media you have the right to keep.

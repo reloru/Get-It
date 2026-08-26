@@ -149,6 +149,39 @@ describe("scanHtml", () => {
   });
 });
 
+describe("identifying the original file", () => {
+  it("marks an already-present upgrade target as the original", () => {
+    // The page links the full-size file and displays a thumbnail of it. The
+    // upgrade rule pointing thumbnail -> full is what proves which is which.
+    const r = scanHtml(
+      `<a href="https://i.redd.it/abc.jpg">full</a>
+       <img src="https://preview.redd.it/abc.jpg?width=1024&s=sig" width="1024" height="733">`,
+      BASE,
+    );
+    const original = r.items.find((i) => i.url === "https://i.redd.it/abc.jpg")!;
+    expect(original.original).toBe(true);
+    // and it inherits the thumbnail's dimensions rather than scoring as unknown
+    expect(original.width).toBe(1024);
+    expect(original.height).toBe(733);
+  });
+
+  it("does not invent an original when no rule points at one", () => {
+    const r = scanHtml(`<img src="https://plain.example/a.jpg" width="800" height="600">`, BASE);
+    expect(r.items[0]!.original).toBe(false);
+  });
+
+  it("rounds fractional og: dimensions", () => {
+    const r = scanHtml(
+      `<meta property="og:image" content="https://cdn.x/a.jpg">
+       <meta property="og:image:width" content="1200">
+       <meta property="og:image:height" content="628.272251309">`,
+      BASE,
+    );
+    expect(r.items[0]!.height).toBe(628);
+    expect(r.items[0]!.quality).toBe("1200x628");
+  });
+});
+
 describe("looksJsRendered", () => {
   it("flags an empty SPA shell", () => {
     expect(looksJsRendered(`<html><body><div id="root"></div><script src="/app.js"></script></body></html>`, 0)).toBe(true);

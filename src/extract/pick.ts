@@ -17,12 +17,22 @@ export function scoreItem(item: MediaItem): number {
     if (item.ext === "svg") n += 200; // vector: resolution independent
   }
   if (item.original) n += 500;
-  // The page's own og:/twitter: tags name its headline media. On a broad page
-  // scan that is far more likely to be "the thing" than the largest file.
-  if (item.via && /meta\[(?:og|twitter):/.test(item.via)) n += 1200;
+  // The page's own og:/twitter: tags usually name its headline media, which on
+  // a broad page scan beats "whatever file is biggest". But on a link-sharing
+  // site the og:image is a generated social card, not the content — so this is
+  // a nudge, not an override, and it never applies to a platform extractor's
+  // own result.
+  if (item.via && /^meta\[(?:og|twitter):/.test(item.via) && !isSocialCard(item)) n += 300;
   if (item.size) n += Math.min(item.size / 100000, 300);
   if (item.note) n -= 10000; // blob:/MSE entries are informational, not files
   return n;
+}
+
+/** 1200x630-ish is the Open Graph card preset, not a real photo. */
+function isSocialCard(item: MediaItem): boolean {
+  if (item.kind !== "image" || !item.width || !item.height) return false;
+  const ratio = item.width / item.height;
+  return item.width >= 600 && item.width <= 1600 && ratio > 1.7 && ratio < 2.1;
 }
 
 export function pickBest(result: ExtractResult, prefer: Prefer = "auto"): MediaItem {

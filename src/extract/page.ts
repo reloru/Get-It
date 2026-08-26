@@ -32,6 +32,8 @@ type Raw = {
   height?: number;
   via: string;
   mime?: string;
+  /** Set when an upgrade rule identified this as the source file. */
+  original?: boolean;
 };
 
 function absolute(src: string | undefined, base: string): string | null {
@@ -108,6 +110,13 @@ function walkJson(node: unknown, base: string, push: (r: Raw) => void, depth = 0
  * Find every media reference in an HTML document.
  * Exported separately from the fetch so it is directly unit-testable.
  */
+/** og: dimensions are sometimes fractional; a pixel count never is. */
+function px(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
 export function scanHtml(html: string, base: string): { items: MediaItem[]; meta: Record<string, string>; counts: Record<string, number> } {
   const meta = metaTags(html);
   const title = meta["og:title"] || meta["twitter:title"] || meta["__title"] || "media";
@@ -130,8 +139,8 @@ export function scanHtml(html: string, base: string): { items: MediaItem[]; meta
   // <img>
   for (const m of html.matchAll(/<img\b[^>]*>/gi)) {
     const a = attrs(m[0]);
-    const w = a.width && /^\d+$/.test(a.width) ? Number(a.width) : undefined;
-    const h = a.height && /^\d+$/.test(a.height) ? Number(a.height) : undefined;
+    const w = px(a.width);
+    const h = px(a.height);
     const src = absolute(a.src, base);
     if (src) push({ url: src, kind: "image", width: w, height: h, via: "img" });
     for (const key of ["srcset", "data-srcset"]) {
@@ -199,8 +208,8 @@ export function scanHtml(html: string, base: string): { items: MediaItem[]; meta
       push({
         url: abs,
         kind: "image",
-        width: meta["og:image:width"] ? Number(meta["og:image:width"]) : undefined,
-        height: meta["og:image:height"] ? Number(meta["og:image:height"]) : undefined,
+        width: px(meta["og:image:width"]),
+        height: px(meta["og:image:height"]),
         via: `meta[${key}]`,
       });
     }
@@ -208,8 +217,8 @@ export function scanHtml(html: string, base: string): { items: MediaItem[]; meta
       push({
         url: abs,
         kind: kindFromMimeOrUrl(null, abs) ?? "video",
-        width: meta["og:video:width"] ? Number(meta["og:video:width"]) : undefined,
-        height: meta["og:video:height"] ? Number(meta["og:video:height"]) : undefined,
+        width: px(meta["og:video:width"]),
+        height: px(meta["og:video:height"]),
         via: `meta[${key}]`,
       });
     }
@@ -258,8 +267,19 @@ export function scanHtml(html: string, base: string): { items: MediaItem[]; meta
     withUpgrades.push(r);
     if (r.url.startsWith("data:")) continue;
     for (const up of upgradeCandidates(r.url)) {
-      if (bucket.has(normalizeForDedupe(up.url))) continue;
-      withUpgrades.push({ ...r, url: up.url, via: `${r.via}→${up.rule}`, width: undefined, height: undefined });
+      const key = normalizeForDedupe(up.url);
+      const existing = bucket.get(key);
+      if (existing) {
+        // We already found the file this rule points at, elsewhere in the page.
+        // That is proof it is the original — and it inherits what we learned
+        // about its own thumbnail, so it does not lose on score for having no
+        // dimensions of its own.
+        existing.original = true;
+        existing.width ??= r.width;
+        existing.height ??= r.height;
+        continue;
+      }
+      withUpgrades.push({ ...r, url: up.url, via: `${r.via}→${up.rule}`, original: true });
     }
   }
 
@@ -278,7 +298,7 @@ export function scanHtml(html: string, base: string): { items: MediaItem[]; meta
       height: r.height,
       hasAudio: kind !== "image",
       hasVideo: kind === "video",
-      original: /→/.test(r.via),
+      original: r.original ?? /→/.test(r.via),
       via: r.via,
       referer: base,
     };

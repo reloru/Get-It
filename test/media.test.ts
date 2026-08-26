@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extFromMime, extFromUrl, filenameFor, kindFromMimeOrUrl, isProbablyMediaUrl, slug, sniffMime } from "../src/shared/media";
+import { extFromMime, extFromUrl, filenameFor, kindFromMimeOrUrl, isProbablyMediaUrl, noteManifests, slug, sniffMime } from "../src/shared/media";
+import type { MediaItem } from "../src/shared/media";
 
 const bytes = (...n: number[]) => new Uint8Array(n);
 const ascii = (s: string) => new Uint8Array([...s].map((c) => c.charCodeAt(0)));
@@ -76,5 +77,27 @@ describe("filenames", () => {
   });
   it("never produces an empty name", () => {
     expect(slug("!!!")).toBe("media");
+  });
+});
+
+describe("noteManifests", () => {
+  const item = (p: Partial<MediaItem>): MediaItem => ({
+    id: "x", kind: "video", url: "https://x/a", filename: "a", ext: "mp4",
+    quality: "q", hasAudio: true, hasVideo: true, original: false, ...p,
+  });
+
+  it("labels m3u8 and mpd, which are playlists rather than files", () => {
+    const [hls, dash] = noteManifests([item({ ext: "m3u8" }), item({ ext: "mpd" })]);
+    expect(hls!.note).toMatch(/manifest/i);
+    expect(dash!.note).toMatch(/manifest/i);
+  });
+
+  it("leaves real files alone", () => {
+    expect(noteManifests([item({ ext: "mp4" })])[0]!.note).toBeUndefined();
+  });
+
+  it("does not overwrite a more specific note", () => {
+    const kept = noteManifests([item({ ext: "m3u8", note: "MediaSource stream" })]);
+    expect(kept[0]!.note).toBe("MediaSource stream");
   });
 });

@@ -1,15 +1,14 @@
-import { detectPlatform } from "./detect";
+import { detectPlatform, type Platform } from "./detect";
 import { extractDirect } from "./direct";
 import { assertPublicUrl, describeBadUrl, isProbablyMediaUrl } from "./http";
-import { extractFacebook, extractInstagram, extractThreads } from "./instagram";
-import { extractBluesky, extractSoundCloud, extractTwitch, extractVimeo } from "./more";
+import { extractFacebook } from "./facebook";
+import { extractSoundCloud, extractVimeo } from "./more";
 import { extractPage } from "./page";
 import { extractReddit } from "./reddit";
-import { extractTikTok } from "./tiktok";
 import { extractTwitter } from "./twitter";
 import { extractWikipedia } from "./wikipedia";
 import { extractYouTube } from "./youtube";
-import { ExtractError, type ExtractResult, type Prefer } from "../shared/media";
+import { ExtractError, noteManifests, type ExtractResult, type Prefer } from "../shared/media";
 import { normalizeForDedupe } from "../shared/upgrade";
 
 export { ExtractError } from "../shared/media";
@@ -18,21 +17,28 @@ export { pickBest, pickGrab, scoreItem } from "./pick";
 export { extractPage, scanHtml } from "./page";
 
 /**
- * Platforms that authenticate and fingerprint aggressively. From a Cloudflare
- * Worker we are an anonymous datacenter IP with no session, so these fail in
- * ways that look like bugs. When they do, say which wall we hit and point at
- * the in-page scanner rather than returning an empty result.
+ * Platforms with no server-side extractor, and why.
+ *
+ * Each of these was tested end to end and could not produce a file: Instagram
+ * and Threads answer a logged-out datacenter request with a login wall, and
+ * TikTok hands back a 512-byte stub instead of the video. Reaching them needs
+ * the session that is in your browser, not on this server — so the dispatcher
+ * skips straight to a page scan (og: cards sometimes yield a thumbnail) and
+ * says what actually works instead of guessing.
  */
-const HARD: Record<string, string> = {
+const NEEDS_SESSION: Partial<Record<Platform, string>> = {
   instagram:
-    "Instagram serves logged-out datacenter requests a login wall. Run the Get It bookmarklet on the post in your browser — it reads the page with your session.",
-  facebook:
-    "Facebook requires a session for almost everything now. Run the Get It bookmarklet on the post in your browser.",
+    "Instagram shows a logged-out server a login wall, so nothing here can reach a post you can only see because you are signed in. Run the Get It bookmarklet on the post, or shortcut B from Safari — those read the page with your session.",
+  threads:
+    "Threads requires a session for almost every post. Run the Get It bookmarklet on it, or shortcut B from Safari.",
   tiktok:
-    "TikTok answers datacenter IPs with a captcha/verification page. Run the Get It bookmarklet on the video page in your browser.",
+    "TikTok answers datacenter IPs with a verification page and serves a 512-byte stub in place of the video. Run the Get It bookmarklet on the video page, or shortcut B from Safari.",
+};
+
+/** Extraction works, but the file itself is unreachable from a server. */
+const DOWNLOAD_BLOCKED: Partial<Record<Platform, string>> = {
   youtube:
-    "YouTube issues media URLs that are bound to the IP and session that asked for them, so a Worker-fetched link returns 403 when you download it. Use the bookmarklet, or a local yt-dlp, for YouTube video.",
-  threads: "Threads requires a session for most posts. Run the Get It bookmarklet on the post.",
+    "YouTube binds media URLs to the IP and session that requested them, so downloading one from this Worker returns 403. It also splits high quality into separate video and audio streams — only the 360p format has both. For YouTube, use yt-dlp locally.",
 };
 
 /** A result worth widening: stills only, and not many of them. */
@@ -40,6 +46,12 @@ function shouldWiden(result: ExtractResult): boolean {
   return result.items.length < 8 && result.items.every((i) => i.kind === "image");
 }
 
+/**
+ * A platform extractor returning a handful of stills has usually found the
+ * post's headline media and nothing else. On an article or gallery that is a
+ * fraction of what is on screen, so merge in a page scan. Platform items keep
+ * their position: they are the higher-confidence ones.
+ */
 async function widen(result: ExtractResult, url: URL): Promise<ExtractResult> {
   let page: ExtractResult;
   try {
@@ -55,16 +67,16 @@ async function widen(result: ExtractResult, url: URL): Promise<ExtractResult> {
     return true;
   });
   if (!extra.length) return result;
-  return {
-    ...result,
-    items: [...result.items, ...extra],
-    warnings: [...(result.warnings ?? []), ...(page.warnings ?? [])].length
-      ? [...new Set([...(result.warnings ?? []), ...(page.warnings ?? [])])]
-      : undefined,
-  };
+  const warnings = [...new Set([...(result.warnings ?? []), ...(page.warnings ?? [])])];
+  return { ...result, items: [...result.items, ...extra], warnings: warnings.length ? warnings : undefined };
 }
 
 export async function extract(rawUrl: string, opts?: { prefer?: Prefer }): Promise<ExtractResult> {
+  const result = await runExtract(rawUrl, opts);
+  return { ...result, items: noteManifests(result.items) };
+}
+
+async function runExtract(rawUrl: string, _opts?: { prefer?: Prefer }): Promise<ExtractResult> {
   let url: URL;
   try {
     url = assertPublicUrl(String(rawUrl ?? "").trim());
@@ -82,12 +94,6 @@ export async function extract(rawUrl: string, opts?: { prefer?: Prefer }): Promi
         return extractYouTube(url);
       case "twitter":
         return extractTwitter(url);
-      case "tiktok":
-        return extractTikTok(url);
-      case "instagram":
-        return extractInstagram(url);
-      case "threads":
-        return extractThreads(url);
       case "facebook":
         return extractFacebook(url);
       case "reddit":
@@ -96,10 +102,6 @@ export async function extract(rawUrl: string, opts?: { prefer?: Prefer }): Promi
         return extractVimeo(url);
       case "soundcloud":
         return extractSoundCloud(url);
-      case "bluesky":
-        return extractBluesky(url);
-      case "twitch":
-        return extractTwitch(url);
       case "wikipedia":
         return extractWikipedia(url);
       case "direct":
@@ -109,13 +111,26 @@ export async function extract(rawUrl: string, opts?: { prefer?: Prefer }): Promi
     }
   };
 
+  // No extractor to try, and no point spending a round trip pretending.
+  const sessionHint = NEEDS_SESSION[platform];
+  if (sessionHint) {
+    try {
+      const page = await extractPage(url);
+      if (page.items.length) {
+        return { ...page, warnings: [...(page.warnings ?? []), sessionHint] };
+      }
+    } catch {
+      /* fall through to the honest message */
+    }
+    throw new ExtractError("private", `Nothing on that ${platform} link is reachable without your session.`, sessionHint);
+  }
+
   let primaryError: ExtractError | null = null;
   try {
     const result = await runPlatform();
     if (result?.items.length) {
-      if (HARD[platform] && platform === "youtube") {
-        result.warnings = [...(result.warnings ?? []), HARD.youtube!];
-      }
+      const blocked = DOWNLOAD_BLOCKED[platform];
+      if (blocked) result.warnings = [...(result.warnings ?? []), blocked];
       // A platform extractor that returns a handful of stills has usually found
       // the post's headline media and nothing else. On an article or gallery
       // that is a fraction of what is on screen, so widen with a page scan and
@@ -135,10 +150,7 @@ export async function extract(rawUrl: string, opts?: { prefer?: Prefer }): Promi
   if (platform !== "direct") {
     try {
       const page = await extractPage(url);
-      if (page.items.length) {
-        if (HARD[platform]) page.warnings = [...(page.warnings ?? []), HARD[platform]!];
-        return page;
-      }
+      if (page.items.length) return page;
     } catch (pageErr) {
       if (!primaryError && pageErr instanceof ExtractError) primaryError = pageErr;
     }
@@ -152,13 +164,6 @@ export async function extract(rawUrl: string, opts?: { prefer?: Prefer }): Promi
     }
   }
 
-  if (HARD[platform]) {
-    throw new ExtractError(
-      primaryError?.code === "invalid_url" ? "invalid_url" : "private",
-      primaryError?.message ?? `Could not read that ${platform} link from the server.`,
-      HARD[platform],
-    );
-  }
   throw (
     primaryError ??
     new ExtractError(
