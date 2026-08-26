@@ -30,12 +30,21 @@ export type ShortcutPayload = {
   videos: string[];
   audio: string[];
   /** Full records, if you want dimensions or filenames in the shortcut. */
-  items: Array<Pick<MediaItem, "url" | "kind" | "filename" | "ext" | "quality" | "width" | "height">>;
+  items: Array<Pick<MediaItem, "url" | "kind" | "filename" | "ext" | "quality" | "width" | "height" | "via">>;
+  /** How many items came from each detector — img, css:backgroundImage, json, etc. Diagnostic. */
+  counts: Record<string, number>;
   notes: string[];
 };
 
 export function buildPayload(): ShortcutPayload {
-  const scan = scanDocument(document, { limit: 300 });
+  // Only what is actually on screen right now — this is the phone version of
+  // "what I have on my screen", not an inventory of everything the page has
+  // ever loaded. Off-screen preload (a swipe-neighbor post, a hidden carousel
+  // slide queued behind the current one) rides along with the visible content
+  // on some sites and there is no reliable way to tell those apart once they
+  // are unmounted-but-cached; excluding hidden elements entirely is the safe
+  // side of that trade.
+  const scan = scanDocument(document, { limit: 300, includeHidden: false });
 
   // data: and blob: entries (inline SVG, canvas exports, MediaSource streams)
   // cannot be fetched by URL from Shortcuts, and a base64 payload would bloat
@@ -79,7 +88,9 @@ export function buildPayload(): ShortcutPayload {
       quality: i.quality,
       width: i.width,
       height: i.height,
+      via: i.via,
     })),
+    counts: scan.counts,
     notes,
   };
 }
@@ -99,6 +110,7 @@ try {
     videos: [],
     audio: [],
     items: [],
+    counts: {},
     notes: [`Scan failed: ${err instanceof Error ? err.message : String(err)}`],
   });
 }

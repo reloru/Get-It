@@ -369,7 +369,9 @@ function shortcutPage(origin: string) {
              <b>Get</b> to <b>Value</b>, and set <b>Key</b> to one of:</p>
            <p class="muted"><code>urls</code> every file it found · <code>images</code> · <code>videos</code> ·
              <code>audio</code> · <code>best</code> just the single best file · <code>notes</code> what it
-             could not reach and why</p>
+             could not reach and why · <code>counts</code> a breakdown of how many items came from each
+             detector (<code>img</code>, <code>css:backgroundImage</code>, and so on) — Quick Look this one if a
+             page is returning things that do not belong to it, to see where they are coming from</p>
            <p class="hint">Using <code>best</code>? Skip step 4 — you have one URL, not a list.</p>
            <p class="hint"><code>images</code> is the most reliable list. <code>urls</code> includes every
              candidate found in the page, and a few of those are variants a site advertises but never actually
