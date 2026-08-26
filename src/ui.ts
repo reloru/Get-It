@@ -317,8 +317,11 @@ function shortcutPage(origin: string) {
              letters instead, the Worker will tell you so by name rather than saving a broken file.</p></div>
 
          <div class="step"><div class="n">4 · Save it</div>
-           <p class="muted">Add <b>Save File</b> and turn <b>Ask Where to Save</b> off, or add
-             <b>Save to Photo Album</b> for camera-roll items.</p></div>
+           <p class="muted">Add <b>Save File</b> and turn <b>Ask Where to Save</b> off.</p>
+           <p class="hint">Prefer <b>Save to Photo Album</b>? It only accepts images and video, and this route
+             can return an mp3 — from SoundCloud, say — which Photos rejects with an error. Add
+             <code>&amp;prefer=image</code> or <code>&amp;prefer=video</code> to the address if you want to save
+             straight to the camera roll.</p></div>
 
          <div class="step"><div class="n">Optional</div>
            <p class="muted">Make copies with <code>&amp;prefer=audio</code> or <code>&amp;prefer=image</code>
@@ -347,8 +350,11 @@ function shortcutPage(origin: string) {
        <div class="steps">
          <div class="step"><div class="n">1 · New shortcut</div>
            <p class="muted">Shortcuts → <b>+</b> → <b>ⓘ</b> → <b>Show in Share Sheet</b> on. Under
-             <b>Share Sheet Types</b> turn everything off except <b>Safari web pages</b>, so it only offers itself
-             where it can actually work.</p></div>
+             <b>Share Sheet Types</b>, make sure <b>Safari web pages</b> is on.</p>
+           <p class="hint">iOS does not let you switch <b>Apps</b> off, so this shortcut will still be offered
+             inside Instagram, X, and everywhere else — and it will fail there, because those hand it a link
+             rather than a page. That is not something you can configure away. Give it a name you can tell
+             apart at a glance, and reach for the shortcut in section A when you are sharing out of an app.</p></div>
 
          <div class="step"><div class="n">2 · Run JavaScript on Web Page</div>
            <p class="muted">Add the action. Leave its input as <b>Shortcut Input</b>. Tap the code area, select
@@ -385,10 +391,11 @@ function shortcutPage(origin: string) {
              it sends the page as the referer. Pointing Get Contents of URL straight at the media URL works
              for plain sites and fails on Instagram, Facebook, and X.</p></div>
 
-         <div class="step"><div class="n">7 · Get Contents of URL, then Save File</div>
+         <div class="step"><div class="n">7 · Get Contents of URL, then save</div>
            <p class="muted">Add <b>Get Contents of URL</b> with the <b>Text</b> from step 6 as its address —
              method GET, no headers needed, the token is already in the address. Then <b>Save File</b> with
-             <b>Ask Where to Save</b> off, or <b>Save to Photo Album</b>.</p></div>
+             <b>Ask Where to Save</b> off, or <b>Save to Photo Album</b> if you took the <code>images</code> or
+             <code>videos</code> key in step 3 — Photos refuses anything else.</p></div>
        </div>
        <p class="hint">To use it: open the page in <b>Safari</b>, tap <b>Share</b>, pick your shortcut.</p>
      </div>
@@ -404,9 +411,10 @@ function shortcutPage(origin: string) {
          want something quick, B when C came back thin.</p>
      </div>
 
-     <div class="warn" style="margin-top:1rem">While you are building either one, add a <b>Show Result</b> action
-       at the end. Every failure from this Worker is readable JSON saying what went wrong and what to do —
-       it never saves a broken file, so a silent shortcut means an action above it is misconfigured.</div>`,
+     <div class="warn" style="margin-top:1rem">While you are building either one, add a <b>Quick Look</b> action
+       at the end — on some versions it is called <b>Show Content</b>. Every failure from this Worker is readable
+       JSON saying what went wrong and what to do, and it never saves a broken file, so a shortcut that seems to
+       do nothing means an action above it is misconfigured.</div>`,
     `
 const ep = document.getElementById("ep");
 const dl = document.getElementById("dl");
