@@ -487,11 +487,22 @@ export function scanDocument(doc: Document, options: ScanOptions = {}): ScanPayl
   }
 
   // Drop icons, spacers and tracking pixels — but only when we know the size.
-  const raws = Array.from(bucket.values()).filter((r) => {
+  const sized = Array.from(bucket.values()).filter((r) => {
     if (r.kind !== "image") return true;
     if (r.width == null || r.height == null) return true;
     return r.width >= opts.minPixels || r.height >= opts.minPixels;
   });
+
+  // Embedded JSON state is a rescue mechanism for content that never touches
+  // the DOM (canvas-only renders, virtualized lists). On feed-style SPAs the
+  // same state blob usually also carries prefetched data for other posts —
+  // someone else's photos, entirely — with no way to tell which is which from
+  // the shape alone. So once the DOM has actually shown us real media of a
+  // given kind, trust that over anything JSON-only turned up for that kind.
+  const kindOf = (r: Raw): MediaKind => r.kind ?? kindFromMimeOrUrl(r.mime, r.url) ?? "image";
+  const isJson = (r: Raw) => r.via === "json" || r.via === "json:regex" || r.via.startsWith("json:");
+  const domKinds = new Set(sized.filter((r) => !isJson(r)).map(kindOf));
+  const raws = sized.filter((r) => !isJson(r) || !domKinds.has(kindOf(r)));
 
   // Offer the full-resolution twin alongside anything that looks resized.
   const withUpgrades: Raw[] = [];
