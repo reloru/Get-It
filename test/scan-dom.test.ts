@@ -91,6 +91,28 @@ describe("scanDocument", () => {
     expect(found).toContain("https://example.com/photo.jpg");
   });
 
+  it("ignores JSON-embedded images once the DOM shows a real one of that kind", () => {
+    // Feed-style SPAs (Instagram et al.) ship one big state blob that carries
+    // prefetched data for other posts alongside the one on screen. When the
+    // current post already rendered as a real <img>, that JSON noise — other
+    // accounts' photos — must not leak into the result.
+    const doc = docFrom(
+      `<img src="https://cdn.example.com/current-post.jpg">
+       <script type="application/json">{"feed":[{"display_url":"https://cdn.example.com/someone-elses-post.jpg"}]}</script>`,
+    );
+    const found = scanDocument(doc).items.map((i) => i.url);
+    expect(found).toContain("https://cdn.example.com/current-post.jpg");
+    expect(found).not.toContain("https://cdn.example.com/someone-elses-post.jpg");
+  });
+
+  it("still falls back to JSON when the DOM has no media of that kind at all", () => {
+    const doc = docFrom(
+      `<script type="application/json">{"gallery":[{"url":"https://cdn.example.com/only-in-json.jpg"}]}</script>`,
+    );
+    const found = scanDocument(doc).items.map((i) => i.url);
+    expect(found).toContain("https://cdn.example.com/only-in-json.jpg");
+  });
+
   it("warns when a cross-origin iframe blocks the scan", () => {
     const payload = scanDocument(docFrom(`<iframe src="https://other.example/embed"></iframe>`));
     expect(payload.warnings.join(" ")).toMatch(/cross-origin iframe/i);
