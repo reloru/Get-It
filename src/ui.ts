@@ -196,16 +196,17 @@ function scanPage(origin: string) {
          video, and audio file the page is really showing, full-resolution where the CDN allows it.</p>
        <p style="margin:.9rem 0 .2rem"><a class="bm" id="bm" href="#">Get It</a></p>
        <p class="hint" id="bmhint"></p>
-       <p class="hint">On iPhone or iPad, use the shortcut instead — Safari cannot drag, and the embedded
-         scanner is too large to paste comfortably into a bookmark's address field.
-         <a href="/shortcut">Shortcut B</a> runs the identical scanner through the
+       <p class="hint">Not available on iPhone or iPad: Safari has no bookmarks bar and cannot drag, and the
+         embedded scanner is far too large to paste into a bookmark's address field.
+         <a href="/shortcut">Shortcut B</a> is the iOS equivalent — the identical scanner, run through the
          <b>Run JavaScript on Web Page</b> action.</p>
      </div>
 
      <div class="card" style="margin-top:.8rem">
        <h2>2. Paste the page source</h2>
        <p class="muted">No bookmarklet needed, and it works for pages behind your login.
-         On the page press ⌘⌥U / Ctrl+U, select all, copy, and paste here.</p>
+         On the page press ⌘⌥U / Ctrl+U, select all, copy, and paste here.
+         Desktop only — iOS Safari has no view-source.</p>
        <form id="hf" style="margin-top:.8rem">
          <input id="hu" placeholder="Page URL (so relative links resolve)" />
          <textarea id="ht" placeholder="Paste the page HTML here" style="margin-top:.5rem"></textarea>
@@ -217,6 +218,21 @@ function scanPage(origin: string) {
     `
 const bm = document.getElementById("bm"), bmhint = document.getElementById("bmhint"),
       out = document.getElementById("out");
+
+// Everything on this page is desktop-only. On a phone, say so at the top rather
+// than leading with a drag target that cannot work there.
+const touchOnly = matchMedia("(pointer: coarse)").matches && !matchMedia("(pointer: fine)").matches;
+if (touchOnly) {
+  const note = document.createElement("div");
+  note.className = "warn";
+  note.style.marginTop = "1.2rem";
+  note.innerHTML = "<b>You are on a touch device — this page is for desktop.</b><br>" +
+    "Safari on iPhone and iPad has no bookmarks bar, cannot drag a bookmarklet, and has no view-source. " +
+    'Use <a href="/shortcut">the shortcut</a> instead: recipe B runs this exact scanner inside the Safari ' +
+    "page, through Run JavaScript on Web Page.";
+  const main = document.querySelector("main");
+  main.insertBefore(note, main.querySelector(".card"));
+}
 // The whole scanner is inlined into the bookmarklet rather than pulled from a
 // <script src>. Content-Security-Policy blocks injected external scripts on a
 // lot of large sites, which is exactly where you want this to work.
