@@ -1,13 +1,70 @@
+/**
+ * Fetching and URL hygiene.
+ *
+ * Two things here matter more than they look:
+ *  - fetchBest: the old code sent a Facebook-crawler User-Agent to every page.
+ *    Wikipedia answers that with 105 bytes. Real sites need a real browser UA,
+ *    with the crawler UA kept only as a fallback for sites that hand crawlers
+ *    a richer og: card than they hand anonymous browsers.
+ *  - assertPublicUrl: this Worker fetches URLs on your behalf, so it has to
+ *    refuse to be pointed at private address space.
+ */
+
 const DESKTOP_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 const MOBILE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
-const BOT_UA = "facebookexternalhit/1.1; Twitterbot/1.0";
+const BOT_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
 
 export const UA = { desktop: DESKTOP_UA, mobile: MOBILE_UA, bot: BOT_UA };
+export type UaName = keyof typeof UA;
 
-const PRIVATE_HOST =
-  /^(localhost|127\.|10\.|0\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[0-1])\.|\[::1\]|.*\.(local|internal|lan)$)/i;
+const ACCEPT_HTML = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
+
+/* ------------------------------------------------------------------ */
+/* SSRF guard                                                          */
+/* ------------------------------------------------------------------ */
+
+const BLOCKED_NAME = /^(localhost|.*\.(local|internal|lan|home|corp|localdomain))$/i;
+
+function isPrivateV4(host: string): boolean {
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if ([a, Number(m[2]), Number(m[3]), Number(m[4])].some((n) => n > 255)) return true;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link-local + cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0) return true; // 192.0.0.0/24, 192.0.2.0/24
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast + reserved
+  return false;
+}
+
+function isPrivateV6(host: string): boolean {
+  if (!host.startsWith("[")) return false;
+  const inner = host.slice(1, -1).toLowerCase();
+  if (inner === "::1" || inner === "::") return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(inner)) return true; // unique-local
+  if (/^fe[89ab][0-9a-f]:/.test(inner)) return true; // link-local
+  // IPv4-mapped (::ffff:127.0.0.1 -> ::ffff:7f00:1) and IPv4-compatible forms.
+  const mapped = inner.match(/^::(?:ffff:)?(?:0*:)*([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mapped) {
+    const hi = parseInt(mapped[1]!, 16);
+    const lo = parseInt(mapped[2]!, 16);
+    const dotted = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+    if (isPrivateV4(dotted)) return true;
+  }
+  const dottedTail = inner.match(/^::(?:ffff:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (dottedTail && isPrivateV4(dottedTail[1]!)) return true;
+  return false;
+}
+
+export function isPrivateHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return BLOCKED_NAME.test(h) || isPrivateV4(h) || isPrivateV6(h);
+}
 
 export function assertPublicUrl(raw: string): URL {
   const coerced = coerceHttpUrl(raw);
@@ -17,68 +74,43 @@ export function assertPublicUrl(raw: string): URL {
   } catch {
     throw new Error("invalid_url");
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("invalid_url");
-  }
-  if (PRIVATE_HOST.test(url.hostname)) {
-    throw new Error("blocked");
-  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("invalid_url");
+  if (!url.hostname) throw new Error("invalid_url");
+  if (isPrivateHost(url.hostname)) throw new Error("blocked");
   return url;
 }
 
-/** Pull a real http(s) link out of shortcut share-sheet junk. */
+/* ------------------------------------------------------------------ */
+/* Share-sheet input cleanup                                           */
+/* ------------------------------------------------------------------ */
+
+/** Pull a real http(s) link out of whatever the share sheet handed us. */
 export function coerceHttpUrl(raw: string): string {
-  let v = String(raw ?? "")
-    .replace(/^\uFEFF/, "")
-    .replace(/\u00a0/g, " ")
-    .trim();
+  let v = String(raw ?? "").replace(/^﻿/, "").replace(/ /g, " ").trim();
   for (let i = 0; i < 4; i++) {
     const next = v
-      .replace(/^\[+|\]+$/g, "")
-      .replace(/^<+|>+$/g, "")
-      .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "")
+      .replace(/^[[<("'“”‘’]+/, "")
+      .replace(/[\]>)"'“”‘’]+$/, "")
       .trim();
     if (next === v) break;
     v = next;
   }
-  const fromText = v.match(/https?:\/\/[^\s<>"'\[\]<>]+/i);
-  if (fromText?.[0]) {
-    return fromText[0].replace(/[),.;]+$/g, "");
-  }
-  v = v.replace(/^(youtube|vnd\.youtube|instagram|facebook|fb):\/\//i, "https://");
-  if (/^(www\.|youtube\.com|youtu\.be|instagram\.com|facebook\.com|fb\.watch|fb\.com|tiktok\.com|x\.com|twitter\.com|reddit\.com|vimeo\.com|[\w-]+\.wikipedia\.org)/i.test(v)) {
-    return `https://${v}`;
-  }
+  const fromText = v.match(/https?:\/\/[^\s<>"'\[\]]+/i);
+  if (fromText?.[0]) return fromText[0].replace(/[),.;]+$/g, "");
+  v = v.replace(/^(youtube|vnd\.youtube|instagram|facebook|fb|twitter|snssdk\d*):\/\//i, "https://");
+  if (/^(www\.|[\w-]+\.[a-z]{2,}\/)/i.test(v)) return `https://${v}`;
   return v;
-}
-
-export function describeBadUrl(raw: string) {
-  const v = String(raw ?? "").replace(/\s+/g, " ").trim();
-  if (!v) {
-    return "No link came through. Share a post into Get It from the share sheet — don't tap Play in Shortcuts with nothing shared.";
-  }
-  if (/^\[/.test(v) || /\]$/.test(v) || /^\s*\[.*https?:/i.test(v)) {
-    return "The shortcut wrapped the link in [ ]. Delete the [ and ] around Shortcut Input so the pill sits right after url=.";
-  }
-  if (/^(instagram|youtube|vnd\.|facebook|fb):/i.test(v)) {
-    return "That was an in-app link, not https. In the app, tap Copy Link, then Share that link into Get It.";
-  }
-  const shown = v.slice(0, 90);
-  return `That didn't look like a web link. The shortcut sent: ${shown}`;
 }
 
 export function harvestHttpUrls(text: string, skipHost?: string): string[] {
   const out: string[] = [];
-  const re = /https?:\/\//gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    let slice = text.slice(m.index).split(/[\s"'<>\]]/)[0] ?? "";
-    slice = slice.replace(/[&?](?:access_token|token)=.*$/i, "");
-    slice = slice.replace(/[),.;]+$/g, "");
+  for (const m of String(text).matchAll(/https?:\/\//gi)) {
+    let slice = String(text).slice(m.index!).split(/[\s"'<>\]]/)[0] ?? "";
+    slice = slice.replace(/[&?](?:access_token|token)=.*$/i, "").replace(/[),.;]+$/g, "");
     try {
       const u = new URL(slice);
       if (u.protocol !== "http:" && u.protocol !== "https:") continue;
-      if (PRIVATE_HOST.test(u.hostname)) continue;
+      if (isPrivateHost(u.hostname)) continue;
       if (skipHost && u.hostname === skipHost) continue;
       out.push(u.toString());
     } catch {
@@ -93,7 +125,7 @@ export function firstPublicHttpUrl(raw: string, skipHost?: string): string {
   if (coerced) {
     try {
       const u = new URL(coerced);
-      if ((u.protocol === "http:" || u.protocol === "https:") && !PRIVATE_HOST.test(u.hostname) && u.hostname !== skipHost) {
+      if ((u.protocol === "http:" || u.protocol === "https:") && !isPrivateHost(u.hostname) && u.hostname !== skipHost) {
         return u.toString();
       }
     } catch {
@@ -103,200 +135,126 @@ export function firstPublicHttpUrl(raw: string, skipHost?: string): string {
   return harvestHttpUrls(raw, skipHost)[0] ?? "";
 }
 
-export function isProbablyMediaUrl(url: string) {
-  return /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|aac|wav|flac|ogg|opus|jpg|jpeg|png|webp|gif|avif|bmp|tif|tiff)(\?|#|$)/i.test(
-    url,
-  );
+export function isPlaceholderUrl(raw: string): boolean {
+  const v = String(raw ?? "").trim().replace(/^\[+|\]+$/g, "").trim();
+  return !v || /^(url|shortcut input|\{url\}|<url>|provided input|current url)$/i.test(v);
 }
 
-export function extFromMime(mime?: string | null, fallback = "bin") {
-  if (!mime) return fallback;
-  const base = mime.split(";")[0]?.trim().toLowerCase() ?? "";
-  const map: Record<string, string> = {
-    "video/mp4": "mp4",
-    "video/webm": "webm",
-    "video/quicktime": "mov",
-    "audio/mpeg": "mp3",
-    "audio/mp4": "m4a",
-    "audio/mp4a-latm": "m4a",
-    "audio/webm": "webm",
-    "audio/wav": "wav",
-    "audio/flac": "flac",
-    "audio/ogg": "ogg",
-    "image/jpeg": "jpg",
-    "image/png": "png",
-    "image/webp": "webp",
-    "image/gif": "gif",
-    "image/avif": "avif",
-  };
-  return map[base] ?? fallback;
-}
-
-export function extFromUrl(url: string, fallback = "bin") {
+/** Read url= from a query string, stopping at access_token so raw links survive. */
+export function grabUrlFromSearch(search: string): string {
+  const raw = search.startsWith("?") ? search.slice(1) : search;
+  const m = raw.match(/(?:^|&)url=([\s\S]*?)(?:&(?:access_token|token|prefer)=|$)/i);
+  if (!m?.[1]) return "";
+  let v = m[1].replace(/\+/g, " ");
   try {
-    const path = new URL(url).pathname;
-    const m = path.match(/\.([a-z0-9]{2,5})$/i);
-    if (m) return m[1]!.toLowerCase();
+    v = decodeURIComponent(v);
   } catch {
-    /* ignore */
+    /* already decoded */
   }
-  return fallback;
+  return coerceHttpUrl(v);
 }
 
-const IMAGE_EXT = /^(jpg|jpeg|png|webp|gif|avif|bmp|tif|tiff)$/i;
-const AUDIO_EXT = /^(mp3|m4a|aac|wav|flac|ogg|opus|oga)$/i;
-
-export function kindFromMimeOrUrl(
-  mime: string | null | undefined,
-  url: string,
-): "video" | "audio" | "image" {
-  const m = mime?.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (m.startsWith("audio/")) return "audio";
-  if (m.startsWith("image/")) return "image";
-  if (m.startsWith("video/")) return "video";
-  const ext = extFromUrl(url, "");
-  if (IMAGE_EXT.test(ext)) return "image";
-  if (AUDIO_EXT.test(ext)) return "audio";
-  return "video";
+export function describeBadUrl(raw: string): string {
+  const v = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!v) return "No link came through. Share a page into Get It from the share sheet.";
+  if (/^\[/.test(v) || /\]$/.test(v)) {
+    return "The shortcut wrapped the link in [ ]. Insert Shortcut Input as a blue variable pill, not as typed text.";
+  }
+  if (/^(instagram|youtube|vnd\.|facebook|fb|snssdk):/i.test(v)) {
+    return "That was an in-app link, not https. Tap Copy Link in the app, then share that link.";
+  }
+  return `That didn't look like a web link. Received: ${v.slice(0, 90)}`;
 }
 
-export function slug(input: string, max = 72) {
-  const cleaned = input
-    .normalize("NFKD")
-    .replace(/[^\w\s.-]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, max);
-  return cleaned.replace(/\s/g, "-") || "media";
+export function placeholderGrabMessage(): string {
+  return "The shortcut sent the placeholder text instead of the shared link. In Get Contents of URL, delete the typed [URL] and insert Shortcut Input as a variable — it should render as a blue pill.";
 }
 
-export async function fetchOk(
-  url: string,
-  init: RequestInit & { timeoutMs?: number } = {},
-): Promise<Response> {
+/* ------------------------------------------------------------------ */
+/* Fetching                                                            */
+/* ------------------------------------------------------------------ */
+
+export async function fetchOk(url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
   const { timeoutMs = 20000, ...rest } = init;
   const headers = new Headers(rest.headers);
   if (!headers.has("user-agent")) headers.set("user-agent", DESKTOP_UA);
   if (!headers.has("accept-language")) headers.set("accept-language", "en-US,en;q=0.9");
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
-      ...rest,
-      headers,
-      redirect: rest.redirect ?? "follow",
-      signal: rest.signal ?? ctrl.signal,
-    });
-    return res;
+    return await fetch(url, { ...rest, headers, redirect: rest.redirect ?? "follow", signal: rest.signal ?? ctrl.signal });
   } finally {
-    clearTimeout(t);
+    clearTimeout(timer);
   }
 }
 
-export async function fetchText(
-  url: string,
-  init: RequestInit & { timeoutMs?: number } = {},
-) {
+export async function fetchText(url: string, init: RequestInit & { timeoutMs?: number } = {}) {
   const res = await fetchOk(url, init);
-  const text = await res.text();
-  return { res, text };
+  return { res, text: await res.text() };
 }
 
-export async function fetchJson<T>(
-  url: string,
-  init: RequestInit & { timeoutMs?: number } = {},
-): Promise<{ res: Response; json: T }> {
+export async function fetchJson<T>(url: string, init: RequestInit & { timeoutMs?: number } = {}) {
   const headers = new Headers(init.headers);
   if (!headers.has("accept")) headers.set("accept", "application/json");
   const res = await fetchOk(url, { ...init, headers });
-  const text = await res.text();
-  const trimmed = text.trim();
-  if (!trimmed) return { res, json: {} as T };
+  const text = (await res.text()).trim();
+  if (!text) return { res, json: {} as T };
   try {
-    return { res, json: JSON.parse(trimmed) as T };
+    return { res, json: JSON.parse(text) as T };
   } catch {
     throw new Error("not_json");
   }
 }
 
-export function decodeEntities(str: string) {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)));
-}
+export type BestFetch = { text: string; finalUrl: string; uaUsed: UaName; status: number };
 
-export function metaTags(html: string) {
-  const out: Record<string, string> = {};
-  const re =
-    /<meta\b[^>]*>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html))) {
-    const tag = m[0];
-    const key =
-      tag.match(/\b(?:property|name|itemprop)=["']([^"']+)["']/i)?.[1] ??
-      "";
-    const content =
-      tag.match(/\bcontent=["']([^"']*)["']/i)?.[1] ??
-      tag.match(/\bcontent=([^\s>]+)/i)?.[1] ??
-      "";
-    if (key && content) out[key.toLowerCase()] = decodeEntities(content);
-  }
-  const title = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
-  if (title && !out["og:title"]) out["og:title"] = decodeEntities(title.trim());
-  return out;
-}
+/**
+ * Fetch a page as a real browser first, falling back to other identities only
+ * when that returns an error or a suspiciously empty body. Returns whichever
+ * attempt produced the most usable HTML.
+ */
+export async function fetchBest(url: string, timeoutMs = 20000): Promise<BestFetch> {
+  const order: UaName[] = ["desktop", "bot", "mobile"];
+  let best: BestFetch | null = null;
 
-export function jsonLdBlocks(html: string): unknown[] {
-  const blocks: unknown[] = [];
-  const re =
-    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html))) {
+  for (const name of order) {
+    let attempt: BestFetch;
     try {
-      blocks.push(JSON.parse(m[1]!));
-    } catch {
-      /* ignore */
-    }
-  }
-  return blocks;
-}
-
-export function pickJsonLdMedia(blocks: unknown[]) {
-  const found: { kind: "video" | "image"; url: string; name?: string }[] = [];
-  const walk = (node: unknown) => {
-    if (!node) return;
-    if (Array.isArray(node)) {
-      node.forEach(walk);
-      return;
-    }
-    if (typeof node !== "object") return;
-    const o = node as Record<string, unknown>;
-    const type = String(o["@type"] ?? "");
-    const contentUrl = typeof o.contentUrl === "string" ? o.contentUrl : null;
-    const embedUrl = typeof o.embedUrl === "string" ? o.embedUrl : null;
-    const url = contentUrl || (typeof o.url === "string" ? o.url : null);
-    if (/VideoObject/i.test(type) && (contentUrl || embedUrl)) {
-      found.push({
-        kind: "video",
-        url: (contentUrl || embedUrl) as string,
-        name: typeof o.name === "string" ? o.name : undefined,
+      const res = await fetchOk(url, {
+        headers: { "user-agent": UA[name], accept: ACCEPT_HTML },
+        timeoutMs,
       });
+      attempt = { text: await res.text(), finalUrl: res.url || url, uaUsed: name, status: res.status };
+    } catch {
+      continue;
     }
-    if (/ImageObject/i.test(type) && url && isProbablyMediaUrl(url)) {
-      found.push({ kind: "image", url, name: typeof o.name === "string" ? o.name : undefined });
+    if (!best || (attempt.status < 400 && best.status >= 400) || (attempt.status < 400 && attempt.text.length > best.text.length * 1.5)) {
+      best = attempt;
     }
-    for (const v of Object.values(o)) walk(v);
-  };
-  blocks.forEach(walk);
-  return found;
+    // A healthy, substantial response is good enough — don't hammer the site.
+    if (attempt.status < 400 && attempt.text.length > 20000) break;
+  }
+
+  if (!best) throw new Error("The site did not respond.");
+  return best;
 }
 
+/* ------------------------------------------------------------------ */
+/* Re-exports so platform extractors have one import site              */
+/* ------------------------------------------------------------------ */
+
+export {
+  extFromMime,
+  extFromUrl,
+  isProbablyMediaUrl,
+  kindFromMimeOrUrl,
+  slug,
+  sniffMime,
+  baseMime,
+} from "../shared/media";
+export { decodeEntities, metaTags, attrs, jsonLdBlocks } from "../shared/html";
+
+/** Find the first balanced JSON object following `needle` in `text`. */
 export function extractJsonObject(text: string, needle: string): unknown | null {
   const i = text.indexOf(needle);
   if (i < 0) return null;
@@ -308,15 +266,9 @@ export function extractJsonObject(text: string, needle: string): unknown | null 
   for (let j = start; j < text.length; j++) {
     const c = text[j]!;
     if (inStr) {
-      if (esc) {
-        esc = false;
-        continue;
-      }
-      if (c === "\\") {
-        esc = true;
-        continue;
-      }
-      if (c === '"') inStr = false;
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
       continue;
     }
     if (c === '"') inStr = true;
@@ -334,33 +286,3 @@ export function extractJsonObject(text: string, needle: string): unknown | null 
   }
   return null;
 }
-
-export function isPlaceholderUrl(raw: string) {
-  const v = raw.trim().replace(/^\[+|\]+$/g, "").trim();
-  return (
-    !v ||
-    /^URL$/i.test(v) ||
-    /^Shortcut Input$/i.test(v) ||
-    /^\{url\}$/i.test(v) ||
-    /^<url>$/i.test(v)
-  );
-}
-
-/** Read url= from a query string, stopping at access_token so unencoded YouTube links survive. */
-export function grabUrlFromSearch(search: string) {
-  const raw = search.startsWith("?") ? search.slice(1) : search;
-  const m = raw.match(/(?:^|&)url=([\s\S]*?)(?:&(?:access_token|token|prefer)=|$)/i);
-  if (!m?.[1]) return "";
-  let v = m[1].replace(/\+/g, " ");
-  try {
-    v = decodeURIComponent(v);
-  } catch {
-    /* already decoded */
-  }
-  return coerceHttpUrl(v);
-}
-
-export function placeholderGrabMessage() {
-  return "The shortcut sent the placeholder [URL] instead of the shared link. In Get Contents of URL, delete the letters [URL] and insert Shortcut Input as a variable — it should look like a blue pill, not typed text.";
-}
-

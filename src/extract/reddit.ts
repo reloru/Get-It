@@ -1,5 +1,6 @@
 import { ExtractError, type ExtractResult, type MediaItem } from "./types";
-import { fetchJson, slug } from "./http";
+import { fetchBest, fetchJson, slug } from "./http";
+import { scanHtml } from "./page";
 
 type RedditPost = {
   title?: string;
@@ -90,7 +91,9 @@ export async function extractReddit(pageUrl: URL): Promise<ExtractResult> {
     if (pageUrl.hostname === "v.redd.it") {
       return vredditDirect(pageUrl);
     }
-    throw new ExtractError("blocked", "Reddit blocked the metadata request. Try the full post link.");
+    // Reddit 403s its own .json API for datacenter IPs, but old.reddit still
+    // serves complete server-rendered HTML. Scan that instead of giving up.
+    return oldRedditFallback(pageUrl, permalink);
   }
 
   const title = post.title?.trim() || "Reddit";
@@ -261,4 +264,48 @@ async function vredditDirect(url: URL): Promise<ExtractResult> {
     title: "Reddit video",
     items,
   };
+}
+
+
+/** Server-rendered old.reddit HTML: the reliable path when the API refuses. */
+async function oldRedditFallback(pageUrl: URL, permalink: string): Promise<ExtractResult> {
+  const target = `https://old.reddit.com${permalink}`;
+  let html: string;
+  let finalUrl: string;
+  try {
+    const best = await fetchBest(target);
+    if (best.status >= 400) throw new Error(String(best.status));
+    html = best.text;
+    finalUrl = best.finalUrl;
+  } catch {
+    throw new ExtractError(
+      "blocked",
+      "Reddit refused both its JSON API and old.reddit from this server.",
+      "Run the Get It bookmarklet on the post in your browser instead.",
+    );
+  }
+
+  const { items, meta } = scanHtml(html, finalUrl);
+  // Comment threads carry hundreds of avatars and award icons; the post's own
+  // media lives on i.redd.it / v.redd.it / preview.redd.it.
+  const media = items.filter((i) => /(^|\.)(i|v|preview|external-preview)\.redd\.it$/.test(hostOf(i.url)));
+  const chosen = media.length ? media : items;
+  if (!chosen.length) {
+    throw new ExtractError("no_media", "No media found on that Reddit post.");
+  }
+  return {
+    source: "reddit",
+    sourceUrl: pageUrl.toString(),
+    title: (meta["og:title"] || meta["__title"] || "Reddit").replace(/\s*:\s*r\/\w+.*$/, "").trim() || "Reddit",
+    author: meta["og:site_name"],
+    items: chosen,
+  };
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
 }

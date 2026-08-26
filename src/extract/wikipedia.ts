@@ -69,7 +69,7 @@ function itemFromInfo(info: ImageInfo, title: string, id: string): MediaItem | n
   return {
     id,
     kind: kind === "video" || kind === "audio" ? kind : "image",
-    url: info.url.split("?")[0],
+    url: info.url.split("?")[0]!,
     filename: `${base}.${ext === "svg" ? "svg" : ext}`,
     ext: ext === "bin" ? "jpg" : ext,
     mime,
@@ -124,7 +124,7 @@ export async function extractWikipedia(pageUrl: URL): Promise<ExtractResult> {
       items.push({
         id: "wiki-lead",
         kind: "image",
-        url: original.split("?")[0],
+        url: original.split("?")[0]!,
         filename: `${slug(title)}.${ext}`,
         ext,
         quality: "original",

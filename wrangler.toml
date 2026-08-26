@@ -1,7 +1,11 @@
 name = "get-it"
 main = "src/index.ts"
 compatibility_date = "2026-08-01"
+compatibility_flags = ["nodejs_compat"]
 
-# ACCESS_TOKEN is a secret (never commit it).
-# GitHub Action sets it from the ACCESS_TOKEN repo secret.
-# Local: wrangler secret put ACCESS_TOKEN
+# Keep the whole thing on the free plan unless you ask otherwise.
+workers_dev = true
+
+# ACCESS_TOKEN is a secret and is never committed.
+#   CI      : set from the ACCESS_TOKEN repo secret by .github/workflows/deploy.yml
+#   Locally : npx wrangler secret put ACCESS_TOKEN
