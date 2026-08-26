@@ -98,10 +98,15 @@ export default {
       }
 
       if (url.pathname === "/api/download" && request.method === "GET") {
-        const src = url.searchParams.get("src") ?? "";
+        // Accept the source in a header as well as the query string. Putting a
+        // URL inside a URL is a bad shape for callers: iOS Shortcuts cannot
+        // build one without hand-rolled percent-encoding, and its own URL
+        // parser then chokes on the nested scheme. A header has neither
+        // problem, and it drops three actions from the shortcut.
+        const src = request.headers.get("x-src") || url.searchParams.get("src") || "";
         return await proxyDownload(
           src,
-          url.searchParams.get("filename") || filenameFromUrl(src),
+          request.headers.get("x-filename") || url.searchParams.get("filename") || filenameFromUrl(src),
           request,
           url.searchParams.get("referer") ?? undefined,
         );

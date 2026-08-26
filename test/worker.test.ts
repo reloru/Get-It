@@ -112,6 +112,33 @@ describe("download proxy", () => {
     expect(res.headers.get("content-type")).toBe("image/png");
   });
 
+  it("takes the source from an X-Src header", async () => {
+    // The header form exists so callers never have to nest a URL inside a URL.
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(200).fill(0x41)]);
+    stubUpstream(jpeg, { status: 200, headers: { "content-type": "image/jpeg" } });
+    const res = await call("/api/download?access_token=s3cret", {
+      headers: { "X-Src": "https://cdn.example.com/a/b/photo.jpg" },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toContain('filename="photo.jpg"');
+  });
+
+  it("lets X-Filename name the file", async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(200).fill(0x41)]);
+    stubUpstream(jpeg, { status: 200, headers: { "content-type": "image/jpeg" } });
+    const res = await call("/api/download?access_token=s3cret", {
+      headers: { "X-Src": "https://cdn.example.com/x.jpg", "X-Filename": "chosen.jpg" },
+    });
+    expect(res.headers.get("content-disposition")).toContain('filename="chosen.jpg"');
+  });
+
+  it("still enforces the SSRF guard on a header source", async () => {
+    const res = await call("/api/download?access_token=s3cret", {
+      headers: { "X-Src": "http://127.0.0.1/x" },
+    });
+    expect(res.status).toBe(403);
+  });
+
   it("blocks a private target", async () => {
     const res = await call(`/api/download?src=${encodeURIComponent("http://127.0.0.1/x")}&access_token=s3cret`);
     expect(res.status).toBe(403);
