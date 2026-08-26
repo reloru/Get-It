@@ -378,24 +378,24 @@ function shortcutPage(origin: string) {
 
          <div class="step"><div class="n">4 · Repeat with Each</div>
            <p class="muted">Add <b>Repeat with Each</b>, with the Dictionary Value as its input.
-             Steps 5–7 go inside the loop.</p></div>
+             Steps 5 and 6 go inside the loop.</p></div>
 
-         <div class="step"><div class="n">5 · URL Encode</div>
-           <p class="muted">Add <b>URL Encode</b>. Input: <b>Repeat Item</b>.</p></div>
-
-         <div class="step"><div class="n">6 · Text</div>
-           <p class="muted">Add a <b>Text</b> action. Type this address, then insert the
-             <b>URL Encoded Text</b> variable right at the end, after the <code>=</code>:</p>
+         <div class="step"><div class="n">5 · Get Contents of URL</div>
+           <p class="muted">Address — type it literally, nothing else in the field:</p>
            <pre><code id="dl"></code></pre>
-           <p class="hint">Routing the download through the Worker is what gets past hotlink blocking —
-             it sends the page as the referer. Pointing Get Contents of URL straight at the media URL works
-             for plain sites and fails on Instagram, Facebook, and X.</p></div>
+           <p class="muted">Then <b>Show More</b> → <b>Headers</b> → <b>+</b>. Key <code>X-Src</code>, and for the
+             value insert <b>Repeat Item</b> as a variable. Method stays <b>GET</b>.</p>
+           <p class="hint">The image URL travels in the header, not in the address. That matters: iOS cannot
+             build a URL with another URL inside it without hand-rolled encoding, and its own parser then fails
+             on the nested <code>https://</code>. The header sidesteps both.</p></div>
 
-         <div class="step"><div class="n">7 · Get Contents of URL, then save</div>
-           <p class="muted">Add <b>Get Contents of URL</b> with the <b>Text</b> from step 6 as its address —
-             method GET, no headers needed, the token is already in the address. Then <b>Save File</b> with
-             <b>Ask Where to Save</b> off, or <b>Save to Photo Album</b> if you took the <code>images</code> or
-             <code>videos</code> key in step 3 — Photos refuses anything else.</p></div>
+         <div class="step"><div class="n">6 · Save</div>
+           <p class="muted">Add <b>Save to Photo Album</b> if you took the <code>images</code> or
+             <code>videos</code> key in step 3 — Photos refuses anything else. Otherwise <b>Save File</b> with
+             <b>Ask Where to Save</b> off.</p>
+           <p class="hint">Want to name files yourself? Add a second header <code>X-Filename</code>. Skip it and
+             the name comes from the URL.</p></div>
+
        </div>
        <p class="hint">To use it: open the page in <b>Safari</b>, tap <b>Share</b>, pick your shortcut.</p>
      </div>
@@ -421,7 +421,7 @@ const dl = document.getElementById("dl");
 function refresh(){
   const t = store.token || "YOUR_TOKEN";
   ep.textContent = ORIGIN + "/api/grab?access_token=" + t;
-  dl.textContent = ORIGIN + "/api/download?access_token=" + t + "&src=";
+  dl.textContent = ORIGIN + "/api/download?access_token=" + t;
 }
 refresh();
 if (!store.token) {
