@@ -4,7 +4,20 @@
 #
 #   sudo bash server/install.sh                 # service only
 #   sudo bash server/install.sh --with-login    # + headless Chromium for Meta sign-in
-#   sudo TUNNEL_TOKEN=ey... bash server/install.sh --with-login
+#   sudo bash server/install.sh --with-login --tailscale   # + a public hostname
+#   sudo TUNNEL_TOKEN=ey... bash server/install.sh         # Cloudflare named tunnel
+#
+# Getting it onto a hostname, in order of least hassle:
+#
+#   --tailscale     Free, no domain, no inbound ports, and the hostname is
+#                   stable across restarts. Traffic is relayed, so it is
+#                   bandwidth-limited. Best default.
+#   TUNNEL_TOKEN=   Cloudflare named tunnel. Needs a domain on Cloudflare.
+#                   Not relayed, so faster for large videos.
+#
+# A cloudflared *quick* tunnel is deliberately not offered: it hands out a
+# new random trycloudflare.com hostname on every restart, which a Shortcut
+# with a fixed URL cannot follow.
 #
 # Idempotent: safe to re-run to upgrade.
 
@@ -15,11 +28,13 @@ DATA_DIR=/var/lib/get-it
 SERVICE_USER=getit
 PORT="${GETIT_PORT:-8788}"
 WITH_LOGIN=0
+WITH_TAILSCALE=0
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 for arg in "$@"; do
   case "$arg" in
     --with-login) WITH_LOGIN=1 ;;
+    --tailscale) WITH_TAILSCALE=1 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -126,6 +141,32 @@ systemctl daemon-reload
 systemctl enable --now get-it.service >/dev/null
 systemctl enable --now get-it-update.timer >/dev/null
 
+PUBLIC_URL=""
+
+if [[ $WITH_TAILSCALE -eq 1 ]]; then
+  say "Setting up Tailscale Funnel"
+  if ! command -v tailscale >/dev/null 2>&1; then
+    curl -fsSL https://tailscale.com/install.sh | sh
+  fi
+
+  if ! tailscale status >/dev/null 2>&1; then
+    echo
+    echo "  Open the URL below on your phone and sign in, then come back here."
+    echo "  (Ctrl-C after it says Success.)"
+    echo
+    tailscale up || true
+  fi
+
+  # Funnel may only listen on 443, 8443 or 10000.
+  tailscale serve --bg --https=443 "http://127.0.0.1:$PORT" >/dev/null 2>&1 || \
+    tailscale serve --bg --set-path / "http://127.0.0.1:$PORT" >/dev/null 2>&1 || true
+  tailscale funnel --bg 443 >/dev/null 2>&1 || tailscale funnel --bg on >/dev/null 2>&1 || true
+
+  host=$(tailscale status --json 2>/dev/null \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
+  [[ -n "$host" ]] && PUBLIC_URL="https://$host"
+fi
+
 if [[ -n "${TUNNEL_TOKEN:-}" ]]; then
   say "Installing Cloudflare Tunnel"
   if ! command -v cloudflared >/dev/null 2>&1; then
@@ -150,9 +191,25 @@ cat <<INFO
   Local   : http://127.0.0.1:$PORT
   Token   : $TOKEN
 
-  Open the setup page (through your tunnel hostname):
-    https://YOUR-HOSTNAME/?t=$TOKEN
+INFO
 
+if [[ -n "$PUBLIC_URL" ]]; then
+  cat <<INFO
+  Open this on your iPhone — it has the Shortcut steps with your
+  hostname and token already filled in:
+
+    $PUBLIC_URL/?t=$TOKEN
+
+INFO
+else
+  cat <<INFO
+  No public hostname yet. Re-run with --tailscale, or set TUNNEL_TOKEN.
+  Then open:  https://YOUR-HOSTNAME/?t=$TOKEN
+
+INFO
+fi
+
+cat <<INFO
   Health check, no token needed:
     curl -s http://127.0.0.1:$PORT/health
 

@@ -67,29 +67,46 @@ that tells you whether the box is answering.
 
 ### 1. Install on the box
 
-Any Ubuntu machine. Built for an Oracle Cloud ARM instance.
+Any Ubuntu machine. Built for an Oracle Cloud ARM instance. One command:
 
 ```bash
-gh repo clone reloru/Get-It ~/Get-It && sudo bash ~/Get-It/server/install.sh --with-login
+gh repo clone reloru/Get-It ~/Get-It && sudo bash ~/Get-It/server/install.sh --with-login --tailscale
 ```
 
-Installs yt-dlp, gallery-dl, ffmpeg and a systemd service, prints your
-access token, and adds a weekly timer that keeps the extractors current.
+Installs yt-dlp, gallery-dl, ffmpeg and a systemd service, adds a weekly
+timer that keeps the extractors current, puts the service on a public
+HTTPS hostname, and prints the setup link with your token in it.
+
+It will pause once to have you sign in to Tailscale — open the URL it prints
+on your phone. Everything else is unattended. Re-run any time to upgrade.
+
 Drop `--with-login` to skip the headless Chromium used for Meta sign-in.
 
-Re-run it any time to upgrade.
+### 2. About that hostname
 
-### 2. Put it on a hostname
+The service listens on `127.0.0.1` only, so it needs something in front.
+**No domain required.**
 
-The service listens on `127.0.0.1` only. A Cloudflare Tunnel gives it a real
-HTTPS hostname without opening a port:
+**Tailscale Funnel** (`--tailscale`) is the default because it asks the least
+of you: free, a hostname that survives restarts, and — the part that matters
+on Oracle — **outbound only**, so you never edit an ingress rule in Oracle's
+web console. Its cost is that traffic is relayed and therefore
+bandwidth-limited. For a 20 MB reel that is irrelevant; for a 300 MB 4K
+video you will notice.
+
+**Cloudflare named tunnel**, if you have a domain on Cloudflare and want the
+faster path:
 
 ```bash
-sudo TUNNEL_TOKEN=<token from the Cloudflare dashboard> bash ~/Get-It/server/install.sh
+sudo TUNNEL_TOKEN=<connector token> bash ~/Get-It/server/install.sh
 ```
 
-Create the tunnel under **Zero Trust → Networks → Tunnels**, point its public
-hostname at `http://localhost:8788`, and copy the connector token.
+Create it under **Zero Trust → Networks → Tunnels** and point the public
+hostname at `http://localhost:8788`.
+
+A cloudflared **quick tunnel** is deliberately not offered: it issues a new
+random `trycloudflare.com` hostname on every restart, which a Shortcut with
+a fixed URL cannot follow.
 
 ### 3. Build the Shortcut
 

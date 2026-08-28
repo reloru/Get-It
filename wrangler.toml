@@ -3,7 +3,8 @@ main = "src/index.ts"
 compatibility_date = "2026-08-01"
 workers_dev = true
 
-# Public hostname of the Cloudflare Tunnel in front of your box. This Worker
-# only pings it for a status light; the Shortcut talks to the box directly.
+# Public hostname of your box, e.g. https://oracle-box.tailnet-name.ts.net
+# This Worker only pings it for a status light; the Shortcut talks to the box
+# directly, so leaving this empty costs nothing but the status light.
 [vars]
-BOX_URL = "https://get-it.crosbynews.com"
+BOX_URL = ""
