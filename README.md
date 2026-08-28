@@ -1,198 +1,214 @@
 # Get It
 
-A personal media grabber: **a scanner that runs inside the page you are looking at**, plus a Cloudflare Worker that handles link-pasting, downloads, and the iOS share sheet.
+Share a link from any app on your iPhone. Get the video or the photos, at
+full quality, in Photos.
 
 ---
 
-## Why there are two halves
+## What changed, and why
 
-The first version of this app was only a Worker: you gave it a URL, it fetched that URL, and it looked for media. That approach has a ceiling it cannot get past, and hitting that ceiling is what made it feel broken.
+The previous version scanned the **page** you were looking at and returned
+every media reference in the DOM. That design is why it behaved the way it
+did:
 
-When a Worker fetches a page it is:
-
-- **logged out** — no cookies, no session, so anything private or follower-only is invisible;
-- **on a datacenter IP** — which many sites answer with a captcha, a login wall, or a plain 403;
-- **not running JavaScript** — so a modern single-page app returns an empty shell with no media in it at all.
-
-Measured, not guessed:
-
-| Page | What the Worker's fetch sees |
+| Symptom | Cause |
 | --- | --- |
-| `en.wikipedia.org/wiki/Cat` with the old crawler User-Agent | **105 bytes** — Wikipedia's "Unauthorized request… contact bot-traffic@wikimedia.org" |
-| `en.wikipedia.org/wiki/Cat` with a browser User-Agent | 1.5 MB, 56 `<img>`, 51 `srcset`, 38 media links |
-| `unsplash.com` | HTTP 401 and a 7 KB shell — the photos are all client-side |
-| `reddit.com/…/.json` | HTTP 403, a 189 KB block page |
-| A YouTube media URL, fetched server-side | HTTP 403 — the URL is bound to the IP and session that requested it |
+| 20–70 files saved per run, most unwanted | The scanner returned up to **300** items — the whole preloaded feed, not the post you shared |
+| Half of them blank white images | UI sprites, spacer PNGs, avatar rings and tracking pixels are media references too |
+| Videos never saved | Instagram, Facebook and TikTok play video from `blob:` MediaSource URLs, which the scanner explicitly dropped because they cannot be fetched by URL |
+| Images not full quality | It read `currentSrc` — the variant Safari picked for a phone screen — then guessed at CDN upgrade rules |
+| Nothing happened when shared from an app | `Run JavaScript on Web Page` only accepts a *Safari web page*. The Instagram app hands over a plain URL, so the shortcut received nothing |
 
-So: **the in-page scanner is the real product**, and the Worker is the useful supporting cast.
+None of that is fixable by improving the scanner. It answers "what media is
+on this page", and the question you are actually asking is "give me the
+media of the post I just shared". So the scanner is gone.
 
----
+**Now:** you share a link, a service on your own box resolves that one post
+with [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
+[gallery-dl](https://github.com/mikf/gallery-dl), converts the result to
+something Photos will actually play, and hands back a short list of files.
 
-## The two paths
+### The old README said a server could not do this
 
-### 1. In-page scanner — use this one
+It said YouTube was "❌ 403 — 360p-with-sound or silent-1080p". That was a
+true measurement of a *hand-written extractor*, and a false conclusion about
+the problem. Measured again from an ordinary datacenter IP, with the tool
+that is maintained against these sites daily:
 
-Runs in the page you are actually looking at, so it sees the rendered DOM, your session, and lazy-loaded images that have already painted. It collects:
+```
+$ yt-dlp -f "bv*+ba/b" --print "%(width)sx%(height)s" <a youtube url>
+3840x2160
+```
 
-- `<img>` — including `currentSrc` (the variant the browser actually chose), full `srcset` parsing, and eight different lazy-load `data-*` attributes
-- `<picture><source>`, `<video>`, `<audio>`, `<source>`, and `poster` frames
-- CSS `background-image`, `mask-image`, and `border-image` from **computed** styles
-- `<a href>` pointing at media, `<link rel=preload as=image>`, `imagesrcset`
-- Open Graph / Twitter Card / JSON-LD / `__NEXT_DATA__` / `__NUXT__` / Apollo and Redux state blobs
-- inline `<svg>` (serialised) and `<canvas>` (via `toDataURL`, when not cross-origin tainted)
-- **shadow DOM** and **same-origin iframes**, recursively
-
-Then it upgrades what it found to full resolution where the CDN allows it — Wikimedia `/thumb/`, Twitter `name=orig`, Reddit `preview` → `i.redd.it`, WordPress, Shopify, Cloudinary, YouTube thumbnails, and generic `?width=` knobs — and de-duplicates so a thumbnail and its original collapse into one entry.
-
-Install it from **`/scan`** on your deployed Worker: drag the button to your bookmarks bar, or follow the iPhone instructions on the same page.
-
-### 2. Paste a link — works on ordinary pages
-
-`/` takes a URL and scans the HTML server-side using the same selectors. Good for news sites, blogs, wikis, Reddit, and most public posts. When it cannot work it says which wall it hit rather than returning an empty list.
-
-There is also **`/scan` → "Paste the page source"**: copy a page's HTML (⌘⌥U / Ctrl+U, select all, copy) and paste it in. That gets you logged-in pages without installing anything.
+Downloaded end to end, merged, and re-checked: a 33 MB MP4, 1920×1080,
+H.264 video with AAC audio. The ceiling was the extractor, not the server.
 
 ---
 
-## Platform support, measured
+## How it fits together
 
-Every one of these was run end to end — extract, then actually fetch the file. "Extracts" is not the test; producing a playable file is.
+```
+iPhone share sheet  ──POST the link──▶  Cloudflare Tunnel  ──▶  your box
+                                                                  │
+                                            yt-dlp / gallery-dl ◀──┘
+                                            ffmpeg → iOS-safe MP4/JPEG
+                    ◀──list of direct links──
+   Save to Photo Album
+```
 
-| Platform | Extracts | Downloads | Notes |
-| --- | --- | --- | --- |
-| Wikipedia / Commons | ✅ | ✅ | 227 items on one article |
-| Twitter / X | ✅ | ✅ | public tweets, via the syndication API |
-| Facebook | ✅ | ✅ | **public** videos and reels, via the embed player |
-| SoundCloud | ✅ | ✅ | |
-| Reddit | ✅ | ✅ | via old.reddit; the JSON API 403s datacenter IPs |
-| TikTok | ✅ | ✅ | via the generic page scan |
-| Vimeo | ✅ | ⚠️ | HLS manifest only — labelled, not offered as a file |
-| YouTube | ✅ | ❌ 403 | see below |
-| Instagram | ❌ | — | needs your session |
-| Threads | ❌ | — | needs your session |
-
-Instagram, Threads, and (for anything non-public) Facebook have **no server-side extractor on purpose**. A logged-out datacenter request cannot see a post you can only see because you are signed in, and no amount of impersonation changes that. Those links skip straight to a page scan and then tell you to use the bookmarklet or shortcut B, which read the page with your actual session.
-
-TikTok is worth calling out: deleting its bespoke extractor *improved* it. The hand-written version returned a 512-byte stub; the generic page scan returns a playable mp4.
-
-### YouTube
-
-Extraction works and returns real format URLs. Two things stop it being useful from a server:
-
-1. **The URLs are bound to the requesting IP and session**, so downloading one from the Worker returns 403.
-2. **Quality and audio are separate streams.** Of 27 formats, exactly **one** is muxed — 360p. The other 22 video streams are silent. Joining them needs ffmpeg, which a Worker does not have.
-
-So it is 360p-with-sound or silent-1080p, and both 403 anyway. Use `yt-dlp` locally for YouTube.
-
-## What it will not do
-
-- **DRM.** Netflix, Spotify, Disney+, Apple TV+, Audible use Widevine/FairPlay/PlayReady. Get It does not touch protected content and there is no plan to add it.
-- **Native app screens.** Nothing on a server or in a browser can read another app's screen. The share sheet gives you a *link*, and from there the limits above apply.
-- **Live streams.** HLS/DASH manifests are listed and labelled, but reassembling segments needs ffmpeg.
-- **MediaSource (`blob:`) video.** The player builds the file in JavaScript from segment requests, so there is no single URL. The scanner reports these explicitly instead of handing you a dead link.
-
-Only use it on media you have the right to keep.
+The downloader cannot run on a Cloudflare Worker — it needs Python and
+ffmpeg. It runs on your own machine, reached over a Cloudflare Tunnel, so
+no inbound ports are open. The Worker in `src/` is now only a status page
+that tells you whether the box is answering.
 
 ---
 
 ## Setup
 
-### Secrets
+### 1. Install on the box
 
-| Secret | What it is |
-| --- | --- |
-| `CF_ID` | Cloudflare account ID |
-| `CF_KEY` | Cloudflare API token with **Workers Scripts: Edit** |
-| `ACCESS_TOKEN` | A long random string — `openssl rand -hex 32` |
-
-`CF_ID` and `CF_KEY` publish the Worker. `ACCESS_TOKEN` unlocks `/api/*`.
-
-### What `ACCESS_TOKEN` is actually for
-
-The Worker fetches arbitrary URLs and streams the bytes back. Without a secret, anyone who found your `workers.dev` address would have a free anonymous proxy running on your Cloudflare account — your bandwidth, your rate limits, your abuse reports. The token is one shared secret so that only you can call it. That is its entire job; it is not encryption and it does not protect the files themselves.
-
-Paste the same value into the web app's **Settings** page and into your iOS shortcut.
-
-### Deploy
-
-Push to `main` and the GitHub Action runs typecheck, tests, and the in-page bundle build before it deploys. Locally:
+Any Ubuntu machine. Built for an Oracle Cloud ARM instance.
 
 ```bash
-npm install
-npm run check          # build + typecheck + 110 unit tests
-npx wrangler secret put ACCESS_TOKEN
-npm run deploy
+gh repo clone reloru/Get-It ~/Get-It && sudo bash ~/Get-It/server/install.sh --with-login
 ```
 
-Two extra suites, both opt-in because they need the network or a browser:
+Installs yt-dlp, gallery-dl, ffmpeg and a systemd service, prints your
+access token, and adds a weekly timer that keeps the extractors current.
+Drop `--with-login` to skip the headless Chromium used for Meta sign-in.
+
+Re-run it any time to upgrade.
+
+### 2. Put it on a hostname
+
+The service listens on `127.0.0.1` only. A Cloudflare Tunnel gives it a real
+HTTPS hostname without opening a port:
 
 ```bash
-npm run test:live      # hits real sites; asserts the UA and JS-render behaviour above
-npm run test:browser   # runs both in real Chromium: all 24 bookmarklet collectors,
-                       # and the Shortcuts payload's dictionary shape
+sudo TUNNEL_TOKEN=<token from the Cloudflare dashboard> bash ~/Get-It/server/install.sh
 ```
+
+Create the tunnel under **Zero Trust → Networks → Tunnels**, point its public
+hostname at `http://localhost:8788`, and copy the connector token.
+
+### 3. Build the Shortcut
+
+Open `https://YOUR-HOSTNAME/?t=YOUR_TOKEN` on your phone — it lists the
+actions with your hostname and token already filled in. Six actions:
+
+1. **Receive** URLs from **Share Sheet** (set Accepted Types to URLs only)
+2. **Get Contents of URL** → `https://YOUR-HOSTNAME/api/resolve`, POST,
+   header `Authorization: Bearer YOUR_TOKEN`, body = **Shortcut Input**
+3. **Get Dictionary Value** → `files`
+4. **Repeat with Each**
+5. · **Get Contents of URL** → the item's `url`
+6. · **Save to Photo Album**
+
+No JavaScript, and it works from every app, because it takes a link rather
+than a rendered page.
+
+### 4. Sign in to Instagram and Facebook
+
+Meta shows a logged-out visitor almost nothing. Open `/login?t=TOKEN` and
+sign in — a real browser on the box performs the login and keeps the session
+cookies. Your password is never written to disk.
+
+This is the awkward part of an iPhone-only setup and it is worth saying why:
+Instagram's `sessionid` and Facebook's `xs` are **httpOnly**, so nothing
+running inside a page can read them — not a bookmarklet, and not the
+Shortcuts JavaScript action. There is no browser profile on a phone to copy
+a `cookies.txt` out of either. Running the browser on the box is the way
+around that. If Meta challenges the login, approve it in the app and sign in
+again. `/cookies?t=TOKEN` accepts a pasted `cookies.txt` if you have one.
 
 ---
+
+## Options
+
+Append to the resolve URL:
+
+| Parameter | Effect |
+| --- | --- |
+| `?max_height=2160` | allow 4K (default 1080) |
+| `?prefer=image` | photos only |
+| `?prefer=video` | video only |
+| `?prefer=audio` | rip the audio as m4a |
 
 ## API
 
-All `/api/*` routes need `Authorization: Bearer <ACCESS_TOKEN>` or `?access_token=`.
-
 | Route | Does |
 | --- | --- |
-| `POST /api/extract` `{url}` | metadata + every media file found, with `via` showing where each came from |
-| `GET /api/grab?url=` | streams the single best file — for the iOS shortcut |
-| `POST /api/grab` | same, accepting JSON, form, raw body, or an `X-Grab-Url` header |
-| `GET /api/download?src=&filename=&referer=` | streams one chosen file |
-| `POST /api/scan-html` `{html, url}` | scans HTML you pasted |
-| `GET /health` | `{ok:true}`, no auth |
-| `GET /bookmarklet.js` | the scanner plus its picker panel, no auth |
-| `GET /shortcut.js` | the scanner alone, returns a dictionary via `completion()`, no auth |
+| `POST /api/resolve` | the link in, prepared files out |
+| `GET /f/<id>/<name>` | one prepared file; unguessable id, expires in an hour |
+| `GET /health` | liveness and which tools are installed, no token |
+| `GET /?t=` | setup page with the Shortcut recipe |
+| `GET /login?t=` | Instagram / Facebook sign-in |
+| `GET /cookies?t=` | paste a `cookies.txt` |
+| `GET /api/status` | tools, saved logins, settings |
 
-Failures return JSON with a `code`, a `message`, and usually a `hint` — **they never save a file**. The previous build attached whatever the upstream returned, so a 403 error page got written to your camera roll as a `.mp4`.
+`/api/resolve` accepts the URL as a JSON body, a form field, or the bare
+request body — the last is what makes the Shortcut one action instead of
+three. Failures return a readable `error` and `hint` and **never** a file,
+so a login wall cannot end up in your camera roll as a `.mp4`.
 
 ---
 
-## iOS shortcuts
+## What it does, measured
 
-Two of them, because they reach different things. Full click-by-click steps are on **`/shortcut`** in the deployed app, with your token already filled in.
+Run end to end against the live service. "Resolves" is not the test;
+producing a file that plays is.
 
-### A · Save from a shared link
+| Case | Result |
+| --- | --- |
+| YouTube, format selection | 3840×2160 available; 1080p H.264 + AAC downloaded and merged |
+| YouTube with `&list=…` | **1 file**, not the playlist |
+| Plain HTML page with `<video>` | both videos, via the generic extractor, no site-specific code |
+| Direct `.mp4` link | saved as-is |
+| VP9 + Opus source | re-encoded to H.264 + AAC, reported as `re-encoded video and audio (vp9/opus) for iOS` |
+| Bad link | `Nothing downloadable was found at that link` + hint, no file |
+| Missing token | 401 |
 
-Works from any app's share sheet. **Get Contents of URL** pointed at `/api/grab?access_token=…`, with the shared link passed in an `X-Grab-Url` header (insert **Shortcut Input** as a variable — a blue pill, not typed text), then **Save File**. Add `&prefer=audio` or `&prefer=image` for variants.
+### Not verified here
 
-Limited to what a logged-out server can fetch.
+**Instagram, Facebook and TikTok were not tested.** The environment this was
+built in routes all HTTPS through a TLS-inspecting proxy, and those
+extractors depend on `curl_cffi` browser TLS impersonation, which that proxy
+resets — `curl_cffi` could not reach `example.com`, let alone Instagram. That
+is a property of the build sandbox, not evidence about those sites either
+way. They are wired up and the installer installs the impersonation backend
+they need; whether they work on your box is untested until you try it.
 
-### B · Scan the page you're on
+Honest expectations for the rest:
 
-**Run JavaScript on Web Page** runs the same scanner the bookmarklet uses, inside the Safari page, with your session. It returns a dictionary — `urls`, `images`, `videos`, `audio`, `best`, `notes` — which **Get Dictionary Value** → **Repeat with Each** → **URL Encode** → **Get Contents of URL** on `/api/download?src=…` → **Save File** turns into files.
+- **DRM** (Netflix, Spotify, Disney+) — not supported, not planned.
+- **Live streams** — a finished file only; an in-progress stream is not.
+- **Anything requiring a login you do not have** stays out of reach.
 
-**This is Safari-only, and that is Apple's constraint, not ours.** A "Safari web page" is an item type only Safari produces:
+---
 
-| Shared from | Shortcuts receives | Recipe B |
-| --- | --- | --- |
-| Safari | a Safari web page | works |
-| Instagram / X / TikTok app | a plain URL | receives nothing, does nothing |
-| Shortcuts app play button, Home Screen | nothing | does nothing |
+## Maintenance
 
-So for an app: share the post to Safari (or copy the link and open it there), then run B from Safari's share sheet. Set the shortcut's Share Sheet Types to **Safari web pages only** so it stops offering itself where it cannot work.
+The one thing that matters: platforms change their players, and yt-dlp
+tracks those changes. `install.sh` adds a systemd timer that updates
+yt-dlp and gallery-dl weekly and restarts the service. If a site stops
+working, that update is almost always the fix:
 
-`/api/download` derives the filename from the URL when you don't pass one, so B does not need an extra action to name files.
-
-### C · No setup at all
-
-Apple's own **Get Contents of Webpage** → **Get Images from Input** → **Save to Photo Album** needs neither this Worker nor a token. It only returns images, only the ones Apple's extraction finds, at whatever size the page referenced. Worth knowing; use B when C comes back thin.
+```bash
+sudo systemctl start get-it-update.service
+journalctl -u get-it -f
+```
 
 ## Layout
 
 ```
-src/shared/     media types, magic-byte sniffing, CDN upgrade rules, HTML primitives
-                — shared verbatim by the browser and Worker halves
-src/inpage/     the in-page scanner, its overlay UI (/bookmarklet.js), and the
-                iOS Shortcuts payload (/shortcut.js) — one scanner, two front ends
-src/extract/    server-side: page scanner, direct files, per-platform extractors
-src/index.ts    Worker routes, auth, download proxy
-src/ui.ts       the Worker's own pages
-test/           110 unit tests, 5 network tests, and the browser fixture
-scripts/        in-page bundler, and the Chromium verification for the bookmarklet
+server/app.py          HTTP service, routes, the setup and login pages
+server/fetcher.py      yt-dlp + gallery-dl orchestration, iOS-safe conversion
+server/store.py        prepared-file handles with a TTL, and the cookie jar
+server/metalogin.py    headless browser sign-in for Instagram / Facebook
+server/install.sh      one-command install, systemd units, weekly updater
+server/test_server.py  23 unit tests, no network
+src/index.ts           the status Worker
+test/                  9 Worker tests
 ```
+
+Only use it on media you have the right to keep.

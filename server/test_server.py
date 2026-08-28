@@ -1,0 +1,224 @@
+"""
+Tests for the parts that decide what gets saved.
+
+No network and no downloads: these cover the logic that produced the
+original bug — returning things nobody asked for — plus the cookie handling
+that holds a live session.
+
+    python3 server/test_server.py
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import fetcher  # noqa: E402
+from store import CookieJar, PreparedStore  # noqa: E402
+
+
+class Classification(unittest.TestCase):
+    def test_media_kinds(self):
+        self.assertEqual(fetcher._classify("a.mp4"), "video")
+        self.assertEqual(fetcher._classify("a.MOV"), "video")
+        self.assertEqual(fetcher._classify("a.jpg"), "image")
+        self.assertEqual(fetcher._classify("a.webp"), "image")
+        self.assertEqual(fetcher._classify("a.m4a"), "audio")
+
+    def test_non_media_is_not_classified(self):
+        for name in ("a.json", "a.txt", "a.description", "a.vtt"):
+            self.assertEqual(fetcher._classify(name), "", name)
+
+    def test_collect_skips_sidecars_and_empty_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in (("good.mp4", b"x" * 10), ("meta.json", b"{}"),
+                               ("notes.txt", b"x"), ("empty.jpg", b""), (".hidden.jpg", b"x")):
+                with open(os.path.join(tmp, name), "wb") as handle:
+                    handle.write(data)
+            found = [os.path.basename(p) for p in fetcher._collect(tmp)]
+        self.assertEqual(found, ["good.mp4"])
+
+
+class HostParsing(unittest.TestCase):
+    def test_www_is_stripped_as_a_prefix_not_a_character_set(self):
+        """lstrip("www.") would turn watch.tv into atch.tv."""
+        self.assertEqual(fetcher._host("https://watch.tv/x"), "watch.tv")
+        self.assertEqual(fetcher._host("https://web.example.com/x"), "web.example.com")
+        self.assertEqual(fetcher._host("https://www.instagram.com/p/1/"), "instagram.com")
+
+    def test_matching_covers_subdomains_only(self):
+        self.assertTrue(fetcher._matches("instagram.com", ("instagram.com",)))
+        self.assertTrue(fetcher._matches("m.instagram.com", ("instagram.com",)))
+        self.assertFalse(fetcher._matches("notinstagram.com", ("instagram.com",)))
+        self.assertFalse(fetcher._matches("instagram.com.evil.test", ("instagram.com",)))
+
+
+class Routing(unittest.TestCase):
+    def test_meta_and_image_hosts_try_gallery_dl_first(self):
+        for host in ("instagram.com", "m.facebook.com", "pinterest.com"):
+            self.assertTrue(fetcher._matches(host, fetcher.GALLERY_FIRST), host)
+
+    def test_video_hosts_do_not(self):
+        for host in ("youtube.com", "vimeo.com", "example.com", "notinstagram.com"):
+            self.assertFalse(fetcher._matches(host, fetcher.GALLERY_FIRST), host)
+
+    def test_single_post_guards_are_present(self):
+        """The flags that stop a shared link becoming a whole feed."""
+        cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, None)
+        self.assertIn("--no-playlist", cmd)
+
+    def test_h264_and_aac_are_requested_before_anything_else(self):
+        cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, None)
+        fmt = cmd[cmd.index("-f") + 1]
+        self.assertTrue(fmt.startswith("bv*[vcodec^=avc1]"))
+        self.assertIn("+ba[acodec^=mp4a]", fmt)
+
+    def test_max_height_is_applied(self):
+        cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 720, None)
+        self.assertIn("height<=720", cmd[cmd.index("-f") + 1])
+
+    def test_cookies_are_passed_when_present(self):
+        cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, "/tmp/c.txt")
+        self.assertIn("--cookies", cmd)
+        self.assertIn("/tmp/c.txt", cmd)
+
+
+class Rejection(unittest.TestCase):
+    def test_non_urls_are_refused_before_any_work_happens(self):
+        for bad in ("", "hello", "ftp://x/y", "javascript:alert(1)"):
+            with self.assertRaises(fetcher.ResolveError):
+                fetcher.resolve(bad, "/tmp")
+
+    def test_login_walls_are_reported_as_login_walls(self):
+        message, hint, _ = fetcher._diagnose(
+            "instagram.com", ["yt-dlp: ERROR: login required to view this"], had_cookies=False
+        )
+        self.assertIn("login", message.lower())
+        self.assertIn("/login", hint)
+
+    def test_expired_cookies_say_so(self):
+        message, _hint, _ = fetcher._diagnose(
+            "instagram.com", ["gallery-dl: HTTP 429 rate-limit"], had_cookies=True
+        )
+        self.assertIn("expired", message.lower())
+
+    def test_drm_is_named(self):
+        message, _hint, _ = fetcher._diagnose("x.test", ["drm protected stream"], had_cookies=False)
+        self.assertIn("DRM", message)
+
+
+class Cookies(unittest.TestCase):
+    NETSCAPE = (
+        "# Netscape HTTP Cookie File\n"
+        ".instagram.com\tTRUE\t/\tTRUE\t1799999999\tsessionid\tabc123\n"
+    )
+
+    def test_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            self.assertEqual(jar.save_text("instagram.com", self.NETSCAPE), 1)
+            self.assertEqual(jar.lookup("www.instagram.com"), jar.path_for_site("instagram.com"))
+
+    def test_stored_cookies_are_not_world_readable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            jar.save_text("instagram.com", self.NETSCAPE)
+            mode = os.stat(jar.path_for_site("instagram.com")).st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+
+    def test_garbage_is_rejected_rather_than_silently_stored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            for bad in ("", "   ", "# only a comment\n", "not tab separated at all"):
+                with self.assertRaises(ValueError):
+                    jar.save_text("instagram.com", bad)
+
+    def test_a_meta_login_covers_its_sibling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            jar.save_text("instagram.com", self.NETSCAPE)
+            self.assertIsNotNone(jar.lookup("www.facebook.com"))
+
+    def test_a_lookalike_domain_does_not_get_your_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            jar.save_text("instagram.com", self.NETSCAPE)
+            self.assertIsNone(jar.lookup("notinstagram.com"))
+            self.assertIsNone(jar.lookup("instagram.com.evil.test"))
+            self.assertIsNotNone(jar.lookup("m.instagram.com"))
+
+    def test_unknown_hosts_fall_back_to_generic_then_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            self.assertIsNone(jar.lookup("example.com"))
+            jar.save_text("generic", self.NETSCAPE)
+            self.assertEqual(jar.lookup("example.com"), jar.path_for_site("generic"))
+
+    def test_browser_cookies_convert_to_netscape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            count = jar.save_browser_cookies(
+                "instagram.com",
+                [{"domain": ".instagram.com", "path": "/", "secure": True,
+                  "expires": 1799999999, "name": "sessionid", "value": "abc"}],
+            )
+            self.assertEqual(count, 1)
+            with open(jar.path_for_site("instagram.com")) as handle:
+                body = handle.read()
+            self.assertIn("\tsessionid\tabc", body)
+            self.assertIn(".instagram.com\tTRUE\t/\tTRUE", body)
+
+    def test_session_cookies_get_a_future_expiry(self):
+        """Playwright reports expires=-1 for session cookies; -1 would make
+        yt-dlp treat them as already expired."""
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            jar.save_browser_cookies(
+                "facebook.com",
+                [{"domain": ".facebook.com", "path": "/", "secure": True,
+                  "expires": -1, "name": "xs", "value": "v"}],
+            )
+            with open(jar.path_for_site("facebook.com")) as handle:
+                last = handle.read().strip().split("\n")[-1]
+            expires = int(last.split("\t")[4])
+            self.assertGreater(expires, 0)
+
+
+class Store(unittest.TestCase):
+    def test_handles_are_unguessable_and_expire(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PreparedStore(tmp, ttl_seconds=0)
+            path = os.path.join(tmp, "f.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"x")
+            token = store.add(path, "f.mp4", "video")
+            self.assertGreaterEqual(len(token), 20)
+            self.assertIsNone(store.get(token))
+
+    def test_a_live_handle_resolves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PreparedStore(tmp, ttl_seconds=600)
+            path = os.path.join(tmp, "f.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"x")
+            item = store.get(store.add(path, "f.mp4", "video"))
+            self.assertIsNotNone(item)
+            self.assertEqual(item.filename, "f.mp4")
+
+    def test_a_deleted_file_stops_resolving(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PreparedStore(tmp, ttl_seconds=600)
+            path = os.path.join(tmp, "f.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"x")
+            token = store.add(path, "f.mp4", "video")
+            os.remove(path)
+            self.assertIsNone(store.get(token))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
