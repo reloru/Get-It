@@ -164,23 +164,33 @@ if [[ $WITH_TAILSCALE -eq 1 ]]; then
     tailscale up || echo "  !! Tailscale sign-in did not finish. Run: sudo tailscale up"
   fi
 
-  # Deliberately not silenced. The first time Funnel is enabled on a tailnet,
-  # this prints a one-time approval URL that has to be opened, and swallowing
-  # it would leave a hostname that resolves but serves nothing.
+  # Shown, not silenced: the first time Funnel is enabled on a tailnet this
+  # prints a one-time approval URL that has to be opened, and swallowing it
+  # would leave a hostname that resolves but serves nothing. The command
+  # blocks on that approval and then continues, so its own output is also the
+  # most reliable signal that Funnel came up — it prints the live URL under
+  # "Available on the internet:".
   echo
-  tailscale funnel --bg "$PORT" || true
-  echo
+  funnel_out=$(tailscale funnel --bg "$PORT" 2>&1 || true)
+  printf '%s\n\n' "$funnel_out"
 
-  host=$(tailscale status --json 2>/dev/null \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
+  PUBLIC_URL=$(printf '%s' "$funnel_out" \
+    | grep -oE 'https://[A-Za-z0-9._-]+\.ts\.net' | head -1 || true)
 
-  if tailscale funnel status 2>/dev/null | grep -q .; then
-    [[ -n "$host" ]] && PUBLIC_URL="https://$host"
-  else
-    echo "  !! Funnel is not serving yet."
-    echo "     If a URL was printed just above, open it to allow Funnel on your"
-    echo "     tailnet, then re-run:  sudo tailscale funnel --bg $PORT"
-    [[ -n "$host" ]] && echo "     Your hostname will be: https://$host"
+  if [[ -z "$PUBLIC_URL" ]]; then
+    # Nothing in the output. Fall back to asking, and only warn if that also
+    # comes up empty — an earlier version tested `funnel status` alone, which
+    # reported "not serving" on a tailnet where Funnel was demonstrably up.
+    host=$(tailscale status --json 2>/dev/null \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
+    if [[ -n "$host" ]] && tailscale funnel status 2>&1 | grep -q "$PORT"; then
+      PUBLIC_URL="https://$host"
+    else
+      echo "  !! Funnel does not look like it is serving yet."
+      echo "     If a URL was printed just above, open it to allow Funnel on your"
+      echo "     tailnet, then re-run:  sudo tailscale funnel --bg $PORT"
+      [[ -n "$host" ]] && echo "     Your hostname will be: https://$host"
+    fi
   fi
 fi
 
