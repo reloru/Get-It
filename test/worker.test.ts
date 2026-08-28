@@ -78,6 +78,23 @@ describe("status front door", () => {
     expect(html).toContain("&lt;script&gt;");
   });
 
+  // These are bookmarked. A bare JSON 404 on a phone is a dead end.
+  it.each(["/settings", "/scan", "/shortcut"])("explains where %s went", async (path) => {
+    stubBox(new Response(JSON.stringify({ tools: { yt_dlp: "1" } })));
+    const response = await call(path, { BOX_URL: "https://box.example.com" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toMatch(/text\/html/);
+    const html = await response.text();
+    expect(html).toContain(`${path} is gone`);
+    expect(html).toContain("Box is up");
+  });
+
+  it("does not claim a page moved when serving the root", async () => {
+    stubBox(new Response(JSON.stringify({ tools: {} })));
+    const html = await (await call("/", { BOX_URL: "https://box.example.com" })).text();
+    expect(html).not.toContain("is gone");
+  });
+
   it("404s unknown routes", async () => {
     expect((await call("/nope")).status).toBe(404);
   });

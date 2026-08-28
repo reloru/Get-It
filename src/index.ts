@@ -17,6 +17,9 @@ export interface Env {
   BOX_URL?: string;
 }
 
+/** Pages the old scanner UI served. Kept only to explain where they went. */
+const RETIRED_PAGES = new Set(["/scan", "/shortcut", "/settings"]);
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -27,8 +30,11 @@ export default {
       return json({ ok: true, role: "status-page", box: box || null, box_status });
     }
 
-    if (url.pathname === "/") {
-      return new Response(await statusPage(box), {
+    // The old UI lived at these. They are bookmarked, so they get the status
+    // page and an explanation rather than a bare JSON 404 on a phone.
+    if (url.pathname === "/" || RETIRED_PAGES.has(url.pathname)) {
+      const moved = RETIRED_PAGES.has(url.pathname) ? url.pathname : "";
+      return new Response(await statusPage(box, moved), {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
       });
     }
@@ -75,10 +81,16 @@ async function probe(box: string): Promise<{ up: boolean; detail: string }> {
   }
 }
 
-async function statusPage(box: string): Promise<string> {
+async function statusPage(box: string, movedFrom = ""): Promise<string> {
   const status = await probe(box);
   const light = status.up ? "#12855b" : "#c02626";
   const label = status.up ? "Box is up" : "Box is not reachable";
+  const moved = movedFrom
+    ? `<div class=card><b>${escapeHtml(movedFrom)} is gone.</b>
+       <div class=mut style="margin-top:6px">That was part of the page scanner, which
+       has been replaced. Settings, the sign-in and the Shortcut recipe now live on
+       your box, because that is where your token and the downloader are.</div></div>`
+    : "";
   const link = box
     ? `<p><a href="${escapeHtml(box)}/">Open the setup page on the box &rarr;</a><br>
        <span class=mut>You will need to add <code>?t=YOUR_TOKEN</code>.</span></p>`
@@ -99,6 +111,7 @@ code{background:var(--card);padding:2px 6px;border-radius:5px;font-size:.86em;wo
 a{color:#0a6cff}
 </style></head><body>
 <h1>Get It</h1>
+${moved}
 <div class=card><b><span class=dot></span>${label}</b>
 <div class=mut style="margin-top:6px">${escapeHtml(status.detail)}</div></div>
 <p class=mut>Downloading happens on your own box, because it needs yt-dlp and
