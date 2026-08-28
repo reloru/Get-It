@@ -188,6 +188,72 @@ class Cookies(unittest.TestCase):
             self.assertGreater(expires, 0)
 
 
+class BrowserDetection(unittest.TestCase):
+    """The sign-in path is the one that cannot be exercised without a real
+    Meta account, so the parts that can be checked, are."""
+
+    def setUp(self):
+        import metalogin
+
+        self.metalogin = metalogin
+        self.metalogin._status_cache = None
+        self._saved = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+
+    def tearDown(self):
+        self.metalogin._status_cache = None
+        if self._saved is None:
+            os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+        else:
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = self._saved
+
+    def _make_browser(self, root, build="chromium-1194", name="chrome"):
+        d = os.path.join(root, build, "chrome-linux")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, name)
+        with open(path, "wb") as handle:
+            handle.write(b"#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_finds_a_browser_under_the_configured_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = self._make_browser(tmp)
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = tmp
+            self.assertEqual(self.metalogin._bundled_chromium(), expected)
+
+    def test_headless_shell_counts_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_browser(tmp, "chromium_headless_shell-1194", "headless_shell")
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = tmp
+            self.assertIsNotNone(self.metalogin._bundled_chromium())
+
+    def test_a_non_executable_file_is_not_a_browser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._make_browser(tmp)
+            os.chmod(path, 0o644)
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = tmp
+            self.assertIsNone(self.metalogin._bundled_chromium())
+
+    def test_empty_root_finds_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = tmp
+            self.assertIsNone(self.metalogin._bundled_chromium())
+
+    def test_newest_build_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_browser(tmp, "chromium-1100")
+            newer = self._make_browser(tmp, "chromium-1194")
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = tmp
+            self.assertEqual(self.metalogin._bundled_chromium(), newer)
+
+    def test_status_is_cached_so_health_stays_cheap(self):
+        first = self.metalogin.browser_available()
+        self.metalogin._bundled_chromium = lambda: (_ for _ in ()).throw(
+            AssertionError("probed again instead of using the cache")
+        )
+        self.assertEqual(self.metalogin.browser_available(), first)
+
+
 class Store(unittest.TestCase):
     def test_handles_are_unguessable_and_expire(self):
         with tempfile.TemporaryDirectory() as tmp:

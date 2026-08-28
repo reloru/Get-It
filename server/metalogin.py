@@ -17,6 +17,7 @@ because the recovery is always the same: use the cookies.txt page instead.
 
 from __future__ import annotations
 
+import os
 import time
 
 # A recent iPhone Safari string. The login pages serve a simpler flow to
@@ -65,8 +66,6 @@ def _dismiss_banners(page) -> None:
 
 def sign_in(site: str, username: str, password: str, code: str | None = None) -> list[dict]:
     """Sign in and return cookies in Playwright's dict shape."""
-    from playwright.sync_api import sync_playwright
-
     if site.endswith("instagram.com"):
         return _run(_instagram, username, password, code)
     if site.endswith(("facebook.com", "fb.watch")):
@@ -74,14 +73,97 @@ def sign_in(site: str, username: str, password: str, code: str | None = None) ->
     raise LoginFailed(f"No browser sign-in for {site}. Use the cookies.txt page.")
 
 
+def system_chromium() -> str | None:
+    """A Chromium already on the box, for when the bundled one is absent."""
+    import shutil
+
+    for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for path in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"):
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def _bundled_chromium() -> str | None:
+    """Look for Playwright's downloaded Chromium on disk.
+
+    Deliberately a filesystem probe rather than asking Playwright: querying
+    `executable_path` starts the driver subprocess, and this runs on every
+    /health request. The exact path is decided at install time by
+    PLAYWRIGHT_BROWSERS_PATH, which the service unit sets to a shared
+    directory — under sudo the default would be the invoking user's cache,
+    which the service user cannot read.
+    """
+    import glob
+
+    root = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.expanduser("~/.cache/ms-playwright")
+    for pattern in (
+        "chromium-*/chrome-linux*/chrome",
+        "chromium-*/chrome-linux*/headless_shell",
+        "chromium_headless_shell-*/chrome-linux*/headless_shell",
+    ):
+        for path in sorted(glob.glob(os.path.join(root, pattern)), reverse=True):
+            if os.access(path, os.X_OK):
+                return path
+    return None
+
+
+_status_cache: tuple[bool, str] | None = None
+
+
+def browser_available(refresh: bool = False) -> tuple[bool, str]:
+    """(usable, description), cached — it cannot change while we run.
+
+    Importing playwright proves nothing on its own: the browser binary is a
+    separate download, and a version bump can leave the installed build
+    orphaned while the module still imports fine.
+    """
+    global _status_cache
+    if _status_cache is not None and not refresh:
+        return _status_cache
+
+    try:
+        import playwright  # noqa: F401
+    except ImportError:
+        _status_cache = (False, "")
+        return _status_cache
+
+    bundled = _bundled_chromium()
+    if bundled:
+        _status_cache = (True, "bundled chromium")
+    else:
+        found = system_chromium()
+        _status_cache = (True, f"system chromium ({found})") if found else (False, "")
+    return _status_cache
+
+
 def _run(flow, username: str, password: str, code: str | None) -> list[dict]:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            headless=True,
-            args=["--no-sandbox", "--disable-blink-features=AutomationControlled"],
-        )
+        launch: dict = {
+            "headless": True,
+            # Chromium's sandbox needs privileges the hardened service unit
+            # deliberately withholds; the browser is disposable and only ever
+            # visits one login page.
+            "args": ["--no-sandbox", "--disable-blink-features=AutomationControlled"],
+        }
+        # Authoritative here, unlike the cheap probe used for /health: this
+        # is the path Playwright will actually use, version-matched.
+        bundled = playwright.chromium.executable_path
+        if not (bundled and os.path.exists(bundled)):
+            found = _bundled_chromium() or system_chromium()
+            if not found:
+                raise LoginFailed(
+                    "No Chromium is available to the service. Re-run the installer "
+                    "with --with-login, or install chromium with apt."
+                )
+            launch["executable_path"] = found
+
+        browser = playwright.chromium.launch(**launch)
         try:
             context = browser.new_context(
                 user_agent=MOBILE_UA,
