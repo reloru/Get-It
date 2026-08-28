@@ -190,7 +190,9 @@ def _instagram(page, username: str, password: str, code: str | None) -> None:
     user_box = _first(page, ["input[name='username']", "input[aria-label*='username' i]"], 15000)
     pass_box = _first(page, ["input[name='password']", "input[type='password']"], 8000)
     if not user_box or not pass_box:
-        raise LoginFailed("Instagram's login form did not load. Try again, or paste cookies instead.")
+        raise LoginFailed(
+            "Instagram's login form did not load. What the browser saw: " + _snapshot(page)
+        )
 
     user_box.fill(username)
     pass_box.fill(password)
@@ -221,6 +223,41 @@ def _instagram(page, username: str, password: str, code: str | None) -> None:
     _check_instagram(page)
 
 
+def _snapshot(page) -> str:
+    """What the browser is actually looking at.
+
+    Without this a failed sign-in says only "no session", which is
+    indistinguishable between a wrong password, a checkpoint, and a login
+    form whose selectors moved. Those need completely different fixes.
+    """
+    bits = []
+    try:
+        bits.append(f"url={page.url}")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        bits.append(f"title={page.title()!r}")
+    except Exception:  # noqa: BLE001
+        pass
+    for selector in ("input[name='username']", "input[name='password']", "input[name='email']",
+                     "input[name='pass']", "button[type='submit']"):
+        try:
+            bits.append(f"{selector}={page.locator(selector).count()}")
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        names = sorted(c["name"] for c in page.context.cookies())
+        bits.append(f"cookies={names}")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        text = (page.locator("body").inner_text(timeout=4000) or "").strip()
+        bits.append(f"body={' '.join(text.split())[:400]!r}")
+    except Exception:  # noqa: BLE001
+        bits.append("body=<unreadable>")
+    return " | ".join(bits)
+
+
 def _check_instagram(page) -> None:
     if any(c["name"] == "sessionid" and c.get("value") for c in page.context.cookies()):
         return
@@ -240,7 +277,9 @@ def _check_instagram(page) -> None:
         )
     if "save your login" in body or "turn on notifications" in body:
         return  # signed in, just an interstitial
-    raise LoginFailed("Instagram did not issue a session. It may be blocking sign-in from this server.")
+    raise LoginFailed(
+        "Instagram did not issue a session. What the browser saw: " + _snapshot(page)
+    )
 
 
 def _facebook(page, username: str, password: str, code: str | None) -> None:
@@ -250,7 +289,9 @@ def _facebook(page, username: str, password: str, code: str | None) -> None:
     user_box = _first(page, ["input#email", "input[name='email']", "input[type='email']"], 15000)
     pass_box = _first(page, ["input#pass", "input[name='pass']", "input[type='password']"], 8000)
     if not user_box or not pass_box:
-        raise LoginFailed("Facebook's login form did not load. Try again, or paste cookies instead.")
+        raise LoginFailed(
+            "Facebook's login form did not load. What the browser saw: " + _snapshot(page)
+        )
 
     user_box.fill(username)
     pass_box.fill(password)
@@ -296,4 +337,6 @@ def _check_facebook(page) -> None:
         raise ChallengeRequired(
             "Facebook wants to verify this login. Approve it in the Facebook app, then sign in here again."
         )
-    raise LoginFailed("Facebook did not issue a session. It may be blocking sign-in from this server.")
+    raise LoginFailed(
+        "Facebook did not issue a session. What the browser saw: " + _snapshot(page)
+    )

@@ -595,7 +595,13 @@ async function go(){{
   const d=await r.json();
   if(d.ok){{ msg.textContent='Signed in. Saved '+d.cookies+' cookies.'; msg.className='ok';
              document.getElementById('p').value=''; }}
-  else {{ msg.textContent=(d.error||'Failed')+(d.hint?' — '+d.hint:''); msg.className='bad'; }}
+  else {{
+    msg.textContent=(d.error||'Failed')+(d.hint?' — '+d.hint:'');
+    msg.className='bad';
+    msg.style.userSelect='text';
+    msg.style.webkitUserSelect='text';
+    msg.style.wordBreak='break-word';
+  }}
 }}
 </script>
 <p class=mut><a href="/?t={TOKEN}">&larr; Back</a></p>
