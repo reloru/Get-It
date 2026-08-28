@@ -1,0 +1,506 @@
+"""
+Resolve a shared link into files an iPhone can actually keep.
+
+The rule this module exists to enforce: one shared link means the media of
+that one post. Not the page it sits on, not the feed around it, not the
+account that posted it. Every tool invocation below is scoped to a single
+item, and the result is capped again before it is returned.
+
+Two extractors do the work, because they are good at different things and
+both are maintained against the platforms far more often than any
+hand-written extractor could be:
+
+  yt-dlp      video, everywhere. 1700+ site extractors plus a generic
+              fallback that handles ordinary <video> tags and HLS.
+  gallery-dl  image posts and carousels, where "the post" is several files
+              and yt-dlp would return only the first or none.
+
+Whatever comes back is then normalised to something Photos will accept.
+That last step is not optional: yt-dlp's honest "best" for YouTube is AV1
+video with Opus audio, which iOS will save and then refuse to play.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+
+# Photos plays H.264 and HEVC in an MP4/MOV container with AAC audio.
+# Anything else is re-encoded rather than handed over as a file that saves
+# successfully and then plays as a black screen.
+SAFE_VIDEO_CODECS = {"h264", "hevc"}
+SAFE_AUDIO_CODECS = {"aac", "alac"}
+SAFE_VIDEO_CONTAINERS = {".mp4", ".m4v", ".mov"}
+
+# Formats Photos imports directly. WebP and AVIF are common on the web and
+# are not on this list, so they get converted.
+SAFE_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif"}
+CONVERT_IMAGE_EXTS = {".webp", ".avif", ".bmp", ".tif", ".tiff", ".jxl"}
+
+VIDEO_EXTS = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".flv", ".ts", ".3gp"}
+IMAGE_EXTS = SAFE_IMAGE_EXTS | CONVERT_IMAGE_EXTS
+AUDIO_EXTS = {".m4a", ".mp3", ".opus", ".ogg", ".flac", ".wav", ".aac"}
+
+# Junk the extractors write alongside the media.
+IGNORE_EXTS = {".json", ".txt", ".description", ".part", ".ytdl", ".temp", ".vtt", ".srt"}
+
+# Hosts where a post is usually several images and yt-dlp would under-return.
+# gallery-dl is tried first for these; it fetches videos too, so a reel still
+# works. Everything else goes to yt-dlp first.
+GALLERY_FIRST = (
+    "instagram.com",
+    "facebook.com",
+    "fb.watch",
+    "pinterest.com",
+    "pin.it",
+    "tumblr.com",
+    "flickr.com",
+    "deviantart.com",
+    "imgur.com",
+)
+
+
+class ResolveError(Exception):
+    """Raised with a message meant to be shown on a phone, not logged."""
+
+    def __init__(self, message: str, hint: str = "", detail: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.hint = hint
+        self.detail = detail
+
+
+@dataclass
+class MediaFile:
+    path: str
+    kind: str  # video | image | audio
+    filename: str
+    bytes: int = 0
+    width: int = 0
+    height: int = 0
+    duration: float = 0.0
+    converted: str = ""  # what normalisation did, empty if the file was already fine
+
+
+@dataclass
+class ResolveResult:
+    title: str
+    source: str  # which extractor produced the files
+    files: list[MediaFile] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def _host(url: str) -> str:
+    try:
+        # removeprefix, not lstrip: lstrip takes a character set, so
+        # lstrip("www.") turns watch.tv into atch.tv.
+        return (urlparse(url).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
+
+
+def _matches(host: str, domains: tuple[str, ...]) -> bool:
+    """True for the domain itself or a subdomain of it, and nothing else.
+
+    Plain endswith would make notinstagram.com look like instagram.com.
+    """
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def _run(cmd: list[str], timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
+    merged = dict(os.environ)
+    if env:
+        merged.update(env)
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=merged,
+        check=False,
+    )
+
+
+def _ffprobe(path: str) -> dict:
+    proc = _run(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", path],
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        return {}
+    try:
+        return json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError:
+        return {}
+
+
+def _classify(path: str) -> str:
+    ext = os.path.splitext(path)[1].lower()
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in IMAGE_EXTS:
+        return "image"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    return ""
+
+
+def _collect(directory: str) -> list[str]:
+    """Every media file the extractor left behind, newest-largest first.
+
+    The extractors do not reliably report where they wrote (yt-dlp's JSON
+    leaves `filepath` empty once a merge happens), so the directory is the
+    source of truth. It is created per request, so nothing else is in it.
+    """
+    found: list[str] = []
+    for root, _dirs, names in os.walk(directory):
+        for name in names:
+            full = os.path.join(root, name)
+            ext = os.path.splitext(name)[1].lower()
+            if ext in IGNORE_EXTS or name.startswith("."):
+                continue
+            if not _classify(full):
+                continue
+            if os.path.getsize(full) == 0:
+                continue
+            found.append(full)
+    found.sort()
+    return found
+
+
+# --------------------------------------------------------------------------
+# Extractors
+# --------------------------------------------------------------------------
+
+
+def _ytdlp_cmd(url: str, outdir: str, prefer: str, max_height: int, cookies: str | None) -> list[str]:
+    # Ask for H.264 + AAC before anything else so the common case needs no
+    # re-encode at all. The later fallbacks accept whatever exists and let
+    # normalisation deal with it, which is how a VP9-only or AV1-only source
+    # still ends up playable rather than rejected.
+    if prefer == "audio":
+        fmt = "ba[acodec^=mp4a]/ba/b"
+    else:
+        h = max_height
+        fmt = (
+            f"bv*[vcodec^=avc1][height<={h}]+ba[acodec^=mp4a]/"
+            f"b[vcodec^=avc1][height<={h}]/"
+            f"bv*[height<={h}]+ba/"
+            f"b[height<={h}]/b"
+        )
+
+    cmd = [
+        "yt-dlp",
+        "--no-warnings",
+        "--no-progress",
+        # The single most important flag here. Without it, sharing a video
+        # that happens to sit in a playlist or on a channel page returns the
+        # whole collection.
+        "--no-playlist",
+        "--no-part",
+        "--restrict-filenames",
+        "--retries", "3",
+        "--socket-timeout", "30",
+        # Deliberately not passing --impersonate. Extractors behind bot
+        # detection (TikTok among them) request a browser TLS fingerprint on
+        # their own when curl_cffi is installed, which the installer does.
+        # Forcing it globally would route every site through that transport,
+        # so one broken impersonation backend would take down downloads that
+        # were working fine.
+        "-f", fmt,
+        "-o", os.path.join(outdir, "%(title).80s-%(id)s.%(ext)s"),
+        "--dump-json",
+        "--no-simulate",
+    ]
+    if prefer == "audio":
+        cmd += ["-x", "--audio-format", "m4a"]
+    else:
+        cmd += ["--merge-output-format", "mp4"]
+    if cookies:
+        cmd += ["--cookies", cookies]
+    cmd.append(url)
+    return cmd
+
+
+def _run_ytdlp(url: str, outdir: str, prefer: str, max_height: int, cookies: str | None, timeout: int) -> tuple[list[str], str, str]:
+    proc = _run(_ytdlp_cmd(url, outdir, prefer, max_height, cookies), timeout=timeout)
+    title = ""
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            title = json.loads(line).get("title") or title
+        except json.JSONDecodeError:
+            continue
+    return _collect(outdir), title, (proc.stderr or "").strip()
+
+
+def _run_gallerydl(url: str, outdir: str, cookies: str | None, max_items: int, timeout: int) -> tuple[list[str], str]:
+    cmd = [
+        "gallery-dl",
+        "--quiet",
+        "--no-part",
+        "--dest", outdir,
+        # Flat output; without this gallery-dl builds site/user/ trees.
+        "-o", "directory=[]",
+        # The same single-post guard as --no-playlist: if the link turns out
+        # to name a profile rather than a post, stop after max_items instead
+        # of downloading an account.
+        "--range", f"1-{max_items}",
+    ]
+    if cookies:
+        cmd += ["--cookies", cookies]
+    cmd.append(url)
+    proc = _run(cmd, timeout=timeout)
+    return _collect(outdir), (proc.stderr or "").strip()
+
+
+# --------------------------------------------------------------------------
+# Make it something Photos will take
+# --------------------------------------------------------------------------
+
+
+def _normalise_video(path: str) -> tuple[str, str]:
+    """Return (path, note). Re-encodes only the stream that needs it."""
+    info = _ffprobe(path)
+    streams = info.get("streams") or []
+    if not streams:
+        return path, ""
+
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    ext = os.path.splitext(path)[1].lower()
+
+    vcodec = (video or {}).get("codec_name", "")
+    acodec = (audio or {}).get("codec_name", "")
+
+    video_ok = (not video) or vcodec in SAFE_VIDEO_CODECS
+    audio_ok = (not audio) or acodec in SAFE_AUDIO_CODECS
+    container_ok = ext in SAFE_VIDEO_CONTAINERS
+
+    if video_ok and audio_ok and container_ok:
+        return path, ""
+
+    target = os.path.splitext(path)[0] + ".ios.mp4"
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", path]
+    cmd += ["-c:v", "copy"] if video_ok else [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+    ]
+    if audio:
+        cmd += ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k"]
+    cmd += ["-movflags", "+faststart", target]
+
+    proc = _run(cmd, timeout=1800)
+    if proc.returncode != 0 or not os.path.exists(target) or os.path.getsize(target) == 0:
+        # Better to hand over the original than nothing; it may still play.
+        return path, "left as-is (conversion failed)"
+
+    os.remove(path)
+    if video_ok and audio_ok:
+        note = f"remuxed {ext.lstrip('.')} to mp4"
+    else:
+        changed = [n for n, ok in (("video", video_ok), ("audio", audio_ok)) if not ok]
+        note = f"re-encoded {' and '.join(changed)} ({vcodec or '-'}/{acodec or '-'}) for iOS"
+    return target, note
+
+
+def _normalise_image(path: str) -> tuple[str, str]:
+    ext = os.path.splitext(path)[1].lower()
+    if ext in SAFE_IMAGE_EXTS:
+        return path, ""
+    if ext not in CONVERT_IMAGE_EXTS:
+        return path, ""
+
+    target = os.path.splitext(path)[0] + ".jpg"
+    # -q:v 2 is near-visually-lossless. The source here is already a
+    # compressed delivery format, so there is no original to preserve.
+    proc = _run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-q:v", "2", target],
+        timeout=300,
+    )
+    if proc.returncode != 0 or not os.path.exists(target) or os.path.getsize(target) == 0:
+        return path, "left as-is (conversion failed)"
+    os.remove(path)
+    return target, f"converted {ext.lstrip('.')} to jpg"
+
+
+def _describe(path: str, kind: str, note: str) -> MediaFile:
+    width = height = 0
+    duration = 0.0
+    if kind in ("video", "image"):
+        info = _ffprobe(path)
+        stream = next(
+            (s for s in (info.get("streams") or []) if s.get("codec_type") == "video"),
+            None,
+        )
+        if stream:
+            width = int(stream.get("width") or 0)
+            height = int(stream.get("height") or 0)
+        try:
+            duration = float((info.get("format") or {}).get("duration") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+
+    return MediaFile(
+        path=path,
+        kind=kind,
+        filename=os.path.basename(path),
+        bytes=os.path.getsize(path),
+        width=width,
+        height=height,
+        duration=duration,
+        converted=note,
+    )
+
+
+# --------------------------------------------------------------------------
+# Entry point
+# --------------------------------------------------------------------------
+
+
+def resolve(
+    url: str,
+    workdir: str,
+    *,
+    prefer: str = "auto",
+    max_height: int = 1080,
+    max_items: int = 40,
+    cookies_for: callable | None = None,
+    timeout: int = 900,
+) -> ResolveResult:
+    """Download the media of one shared link and make it iPhone-safe.
+
+    `cookies_for(host)` returns a path to a Netscape cookies.txt for that
+    host, or None. Kept as a callback so this module never has to know where
+    cookies are stored or how they got there.
+    """
+    url = (url or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        raise ResolveError(
+            "That is not a web link.",
+            hint="Share a post, video, or page URL. The share sheet usually provides one.",
+        )
+
+    host = _host(url)
+    cookies = cookies_for(host) if cookies_for else None
+    notes: list[str] = []
+
+    order = ["gallery-dl", "yt-dlp"] if _matches(host, GALLERY_FIRST) else ["yt-dlp", "gallery-dl"]
+
+    errors: list[str] = []
+    files: list[str] = []
+    title = ""
+    used = ""
+
+    for tool in order:
+        attempt = os.path.join(workdir, tool)
+        os.makedirs(attempt, exist_ok=True)
+        try:
+            if tool == "yt-dlp":
+                files, title, err = _run_ytdlp(url, attempt, prefer, max_height, cookies, timeout)
+            else:
+                if prefer == "audio":
+                    continue  # gallery-dl does not do audio extraction
+                files, err = _run_gallerydl(url, attempt, cookies, max_items, timeout)
+        except subprocess.TimeoutExpired:
+            errors.append(f"{tool}: timed out after {timeout}s")
+            shutil.rmtree(attempt, ignore_errors=True)
+            continue
+
+        if files:
+            used = tool
+            break
+
+        if err:
+            errors.append(f"{tool}: {err.splitlines()[-1][:300]}")
+        shutil.rmtree(attempt, ignore_errors=True)
+
+    if not files:
+        raise ResolveError(*_diagnose(host, errors, bool(cookies)))
+
+    if len(files) > max_items:
+        notes.append(f"Kept the first {max_items} of {len(files)} files found.")
+        files = files[:max_items]
+
+    prepared: list[MediaFile] = []
+    for path in files:
+        kind = _classify(path)
+        if kind == "video":
+            path, note = _normalise_video(path)
+        elif kind == "image":
+            path, note = _normalise_image(path)
+        else:
+            note = ""
+        # The extension can change during normalisation.
+        prepared.append(_describe(path, _classify(path) or kind, note))
+
+    if prefer == "image":
+        chosen = [f for f in prepared if f.kind == "image"] or prepared
+    elif prefer == "video":
+        chosen = [f for f in prepared if f.kind == "video"] or prepared
+    elif prefer == "audio":
+        chosen = [f for f in prepared if f.kind == "audio"] or prepared
+    else:
+        chosen = prepared
+
+    # Biggest first, so a shortcut that only takes files.1 gets the good one.
+    chosen.sort(key=lambda f: (f.width * f.height, f.bytes), reverse=True)
+
+    return ResolveResult(
+        title=title or "Saved media",
+        source=used,
+        files=chosen,
+        notes=notes,
+    )
+
+
+def _diagnose(host: str, errors: list[str], had_cookies: bool) -> tuple[str, str, str]:
+    """Turn extractor stderr into something worth reading on a phone."""
+    blob = " ".join(errors).lower()
+    detail = " | ".join(errors)[:800]
+
+    meta = _matches(host, ("instagram.com", "facebook.com", "fb.watch"))
+
+    if "login" in blob or "sign in" in blob or "authentication" in blob or "rate-limit" in blob or "429" in blob:
+        if meta and not had_cookies:
+            return (
+                "That post needs your Instagram/Facebook login.",
+                "Open /login on this server and sign in once. Cookies are stored on the box and reused.",
+                detail,
+            )
+        if had_cookies:
+            return (
+                "The saved login was rejected or has expired.",
+                "Open /login and sign in again to refresh the cookies.",
+                detail,
+            )
+        return (
+            "That post is not public.",
+            "Sign in on the /login page so the downloader can see what you see.",
+            detail,
+        )
+
+    if "private" in blob or "not available" in blob or "unavailable" in blob:
+        return ("That post is private, deleted, or region-locked.", "Check the link opens in Safari while logged in.", detail)
+
+    if "unsupported url" in blob or "no suitable extractor" in blob:
+        return (
+            "Nothing downloadable was found at that link.",
+            "If the page plays a video, share the video's own page rather than a feed or profile.",
+            detail,
+        )
+
+    if "drm" in blob or "protected" in blob:
+        return ("That video is DRM-protected.", "Netflix, Disney+ and similar cannot be saved.", detail)
+
+    if "timed out" in blob:
+        return ("The download took too long and was stopped.", "Try again, or ask for a lower quality.", detail)
+
+    return ("Could not get any media from that link.", "The extractor's own message is below.", detail)

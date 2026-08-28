@@ -1,11 +1,9 @@
 name = "get-it"
 main = "src/index.ts"
 compatibility_date = "2026-08-01"
-compatibility_flags = ["nodejs_compat"]
-
-# Keep the whole thing on the free plan unless you ask otherwise.
 workers_dev = true
 
-# ACCESS_TOKEN is a secret and is never committed.
-#   CI      : set from the ACCESS_TOKEN repo secret by .github/workflows/deploy.yml
-#   Locally : npx wrangler secret put ACCESS_TOKEN
+# Public hostname of the Cloudflare Tunnel in front of your box. This Worker
+# only pings it for a status light; the Shortcut talks to the box directly.
+[vars]
+BOX_URL = "https://get-it.crosbynews.com"
