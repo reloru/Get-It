@@ -151,20 +151,30 @@ if [[ $WITH_TAILSCALE -eq 1 ]]; then
 
   if ! tailscale status >/dev/null 2>&1; then
     echo
-    echo "  Open the URL below on your phone and sign in, then come back here."
-    echo "  (Ctrl-C after it says Success.)"
+    echo "  Sign in to Tailscale: open the URL below on your phone."
+    echo "  This will wait until you have."
     echo
-    tailscale up || true
+    tailscale up || echo "  !! Tailscale sign-in did not finish. Run: sudo tailscale up"
   fi
 
-  # Funnel may only listen on 443, 8443 or 10000.
-  tailscale serve --bg --https=443 "http://127.0.0.1:$PORT" >/dev/null 2>&1 || \
-    tailscale serve --bg --set-path / "http://127.0.0.1:$PORT" >/dev/null 2>&1 || true
-  tailscale funnel --bg 443 >/dev/null 2>&1 || tailscale funnel --bg on >/dev/null 2>&1 || true
+  # Deliberately not silenced. The first time Funnel is enabled on a tailnet,
+  # this prints a one-time approval URL that has to be opened, and swallowing
+  # it would leave a hostname that resolves but serves nothing.
+  echo
+  tailscale funnel --bg "$PORT" || true
+  echo
 
   host=$(tailscale status --json 2>/dev/null \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
-  [[ -n "$host" ]] && PUBLIC_URL="https://$host"
+
+  if tailscale funnel status 2>/dev/null | grep -q .; then
+    [[ -n "$host" ]] && PUBLIC_URL="https://$host"
+  else
+    echo "  !! Funnel is not serving yet."
+    echo "     If a URL was printed just above, open it to allow Funnel on your"
+    echo "     tailnet, then re-run:  sudo tailscale funnel --bg $PORT"
+    [[ -n "$host" ]] && echo "     Your hostname will be: https://$host"
+  fi
 fi
 
 if [[ -n "${TUNNEL_TOKEN:-}" ]]; then

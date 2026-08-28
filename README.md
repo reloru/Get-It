@@ -77,8 +77,16 @@ Installs yt-dlp, gallery-dl, ffmpeg and a systemd service, adds a weekly
 timer that keeps the extractors current, puts the service on a public
 HTTPS hostname, and prints the setup link with your token in it.
 
-It will pause once to have you sign in to Tailscale — open the URL it prints
-on your phone. Everything else is unattended. Re-run any time to upgrade.
+The repo is private, so `gh` has to be signed in first — `gh auth status`,
+and `gh auth login` if it is not.
+
+It pauses twice, both times printing a URL to open on your phone: once to
+sign in to Tailscale, and — only the first time Funnel is used on your
+tailnet — once to allow Funnel. If the second URL appears, open it and then
+run `sudo tailscale funnel --bg 8788`. The script tells you if that is
+needed rather than printing a hostname that serves nothing.
+
+Everything else is unattended. Re-run any time to upgrade.
 
 Drop `--with-login` to skip the headless Chromium used for Meta sign-in.
 
