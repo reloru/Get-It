@@ -24,6 +24,7 @@
 set -euo pipefail
 
 APP_DIR=/opt/get-it
+BROWSERS_DIR=/opt/get-it/browsers
 DATA_DIR=/var/lib/get-it
 SERVICE_USER=getit
 PORT="${GETIT_PORT:-8788}"
@@ -73,7 +74,12 @@ say "Installing Python dependencies (this is the slow part)"
 if [[ $WITH_LOGIN -eq 1 ]]; then
   say "Installing headless Chromium for Instagram/Facebook sign-in"
   "$APP_DIR/venv/bin/pip" install --quiet --upgrade playwright
-  "$APP_DIR/venv/bin/playwright" install --with-deps chromium
+  # Into a shared path, not the invoking user's cache. This runs under sudo,
+  # so the default would be /root/.cache/ms-playwright, which the service
+  # user cannot read at all once ProtectHome=yes is on.
+  install -d -m 755 "$BROWSERS_DIR"
+  PLAYWRIGHT_BROWSERS_PATH="$BROWSERS_DIR" "$APP_DIR/venv/bin/playwright" install --with-deps chromium
+  chmod -R a+rX "$BROWSERS_DIR"
 fi
 
 say "Writing systemd service"
@@ -92,6 +98,7 @@ Environment=GETIT_PORT=$PORT
 Environment=GETIT_BIND=127.0.0.1
 Environment=GETIT_MAX_HEIGHT=${GETIT_MAX_HEIGHT:-1080}
 Environment=PATH=$APP_DIR/venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PLAYWRIGHT_BROWSERS_PATH=$BROWSERS_DIR
 ExecStart=$APP_DIR/venv/bin/python $APP_DIR/app.py
 Restart=always
 RestartSec=3

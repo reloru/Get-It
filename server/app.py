@@ -84,7 +84,10 @@ def installed() -> dict:
         "gallery_dl": tool_version("gallery-dl", "--version"),
         "ffmpeg": tool_version("ffmpeg", "-version"),
         "impersonation": bool(_curl_cffi()),
-        "browser_login": _playwright_ready(),
+        # A description rather than a bare bool, so /health says *which*
+        # chromium it would use. Called once: the result is cached, but the
+        # double call this replaced was still two probes per request.
+        "browser_login": _browser_status()[1],
     }
 
 
@@ -96,12 +99,23 @@ def _curl_cffi() -> bool:
     return True
 
 
-def _playwright_ready() -> bool:
+def _browser_status() -> tuple[bool, str]:
+    """Whether a sign-in could actually launch a browser right now.
+
+    Checking that `playwright` imports is not the same question: the browser
+    binary is a separate download, and under sudo it lands in the invoking
+    user's cache, which the service user cannot read.
+    """
     try:
-        import playwright  # noqa: F401
-    except ImportError:
-        return False
-    return True
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import metalogin
+    except ImportError as err:
+        return False, f"unavailable ({err})"
+    return metalogin.browser_available()
+
+
+def _playwright_ready() -> bool:
+    return _browser_status()[0]
 
 
 PAGE_CSS = """
@@ -600,7 +614,7 @@ def main() -> None:
     where = f"http://{BIND}:{PORT}"
     sys.stderr.write(f"Get It listening on {where}\n")
     if BIND in ("127.0.0.1", "localhost"):
-        sys.stderr.write("Reachable through the Cloudflare tunnel only, which is the intent.\n")
+        sys.stderr.write("Loopback only; reachable from outside through the tunnel, which is the intent.\n")
     sys.stderr.write(f"Setup page: {where}/?t={TOKEN}\n")
     try:
         server.serve_forever()
