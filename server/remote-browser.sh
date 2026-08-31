@@ -23,7 +23,13 @@ VNC_PORT=5900
 WEB_PORT=6080
 SCREEN="${SCREEN_SIZE:-1280x800x24}"
 BROWSER_USER="${SUDO_USER:-ubuntu}"
-PROFILE=/var/lib/remote-browser/profile
+# Under the browser user's own home, not /var/lib. Ubuntu ships Firefox as a
+# snap, and snap confinement cannot read an arbitrary system path — it fails
+# with "Your Firefox profile cannot be loaded", which reads like a corrupt
+# profile rather than a sandbox refusing access.
+BROWSER_HOME="$(getent passwd "${SUDO_USER:-ubuntu}" | cut -d: -f6)"
+BROWSER_HOME="${BROWSER_HOME:-/home/${SUDO_USER:-ubuntu}}"
+PROFILE="$BROWSER_HOME/.remote-browser"
 
 [[ $EUID -eq 0 ]] || { echo "Run with sudo." >&2; exit 1; }
 
@@ -46,7 +52,7 @@ if [[ ! -f /swapfile ]] && [[ $(free -m | awk '/^Mem:/{print $2}') -lt 2000 ]]; 
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-install -d -o "$BROWSER_USER" -g "$BROWSER_USER" -m 700 "$(dirname "$PROFILE")" "$PROFILE"
+install -d -o "$BROWSER_USER" -g "$BROWSER_USER" -m 700 "$PROFILE"
 
 say "Writing services"
 cat >/etc/systemd/system/rb-display.service <<UNIT
@@ -67,7 +73,7 @@ Requires=rb-display.service
 [Service]
 User=$BROWSER_USER
 Environment=DISPLAY=:1
-Environment=HOME=/var/lib/remote-browser
+Environment=HOME=$BROWSER_HOME
 ExecStart=$BROWSER_BIN --profile $PROFILE --no-remote
 Restart=always
 RestartSec=3
