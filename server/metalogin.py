@@ -422,18 +422,56 @@ def _facebook(page, username: str, password: str, code: str | None, say) -> None
             except Exception:  # noqa: BLE001
                 pass
 
-    code_box = _first(page, ["input[name='approvals_code']", "input[autocomplete='one-time-code']",
-                             "input#approvals_code"], 6000)
+    # Landing here means the password was accepted. The two-step page is
+    # rendered client-side and arrives well after the navigation does, so a
+    # short probe finds an empty body and no inputs — which read as a failure
+    # when it is actually a normal challenge.
+    if any(marker in page.url for marker in ("two_step_verification", "two_factor", "checkpoint")):
+        say("Facebook accepted the password and is asking for a two-factor code.")
+        if not code:
+            raise ChallengeRequired(
+                "Facebook accepted your password and wants a two-factor code. Get the code "
+                "(Facebook app, SMS, or your authenticator), then sign in here again with it "
+                "in the code field."
+            )
+        try:
+            page.wait_for_load_state("networkidle", timeout=20000)
+        except Exception:  # noqa: BLE001
+            pass
+
+    code_box = _first(page, [
+        "input[name='approvals_code']",
+        "input#approvals_code",
+        "input[autocomplete='one-time-code']",
+        "input[inputmode='numeric']",
+        "input[type='text'][maxlength='6']",
+        "input[type='tel']",
+        "input[aria-label*='code' i]",
+        "input[placeholder*='code' i]",
+    ], 20000)
     if code_box:
         if not code:
-            raise ChallengeRequired("Facebook asked for a two-factor code.")
+            raise ChallengeRequired(
+                "Facebook accepted your password and wants a two-factor code. Sign in again "
+                "with the code filled in."
+            )
+        say("Submitting the two-factor code...")
         code_box.fill(code)
-        confirm = _first(page, ["button#checkpointSubmitButton", "button[type='submit']"], 5000)
+        confirm = _first(page, [
+            "button#checkpointSubmitButton",
+            "button[name='submit[Continue]']",
+            "div[role='button']:has-text('Continue')",
+            "button:has-text('Continue')",
+            "button[type='submit']",
+        ], 6000)
         if confirm:
-            confirm.click()
+            try:
+                confirm.click()
+            except Exception:  # noqa: BLE001
+                code_box.press("Enter")
         else:
             code_box.press("Enter")
-        page.wait_for_timeout(7000)
+        page.wait_for_timeout(9000)
 
     if _await_approval(page, 'xs', say):
         return
