@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 # Photos plays H.264 and HEVC in an MP4/MOV container with AAC audio.
 # Anything else is re-encoded rather than handed over as a file that saves
@@ -103,6 +103,37 @@ def _host(url: str) -> str:
         return (urlparse(url).hostname or "").lower().removeprefix("www.")
     except ValueError:
         return ""
+
+
+def unwrap(url: str, depth: int = 4) -> str:
+    """Dig the real target out of a redirect or login-wall URL.
+
+    Sharing from Facebook while logged out hands over
+    `facebook.com/login.php?next=<the actual photo>`, and its outbound links
+    are `l.facebook.com/l.php?u=<target>`. Handed either one, both extractors
+    correctly report that a login page has no media in it. The content URL is
+    sitting in the query string.
+    """
+    for _ in range(depth):
+        try:
+            parts = urlparse(url)
+        except ValueError:
+            return url
+        if not parts.query:
+            return url
+
+        params = parse_qs(parts.query)
+        target = ""
+        for key in ("next", "u", "url", "target", "redirect", "continue"):
+            values = params.get(key) or []
+            if values and re.match(r"^https?://", unquote(values[0]), re.I):
+                target = unquote(values[0])
+                break
+
+        if not target or target == url:
+            return url
+        url = target
+    return url
 
 
 def _matches(host: str, domains: tuple[str, ...]) -> bool:
@@ -388,6 +419,7 @@ def resolve(
             hint="Share a post, video, or page URL. The share sheet usually provides one.",
         )
 
+    url = unwrap(url)
     host = _host(url)
     cookies = cookies_for(host) if cookies_for else None
     notes: list[str] = []

@@ -57,6 +57,44 @@ class HostParsing(unittest.TestCase):
         self.assertFalse(fetcher._matches("instagram.com.evil.test", ("instagram.com",)))
 
 
+class Unwrapping(unittest.TestCase):
+    """Sharing from Facebook while logged out hands over a login-wall URL
+    with the real photo buried in ?next=. Both extractors then correctly
+    report that a login page contains no media."""
+
+    def test_facebook_login_wall_yields_the_photo(self):
+        wrapped = ("https://www.facebook.com/login.php?next=https%3A%2F%2Fm.facebook.com"
+                   "%2Fphoto.php%3Ffbid%3D198611093649159&refsrc=deprecated&__mmr=1&_rdr")
+        self.assertEqual(
+            fetcher.unwrap(wrapped),
+            "https://m.facebook.com/photo.php?fbid=198611093649159",
+        )
+
+    def test_facebook_link_shim(self):
+        self.assertEqual(
+            fetcher.unwrap("https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.com%2Fv.mp4&h=x"),
+            "https://example.com/v.mp4",
+        )
+
+    def test_ordinary_urls_are_left_alone(self):
+        for url in (
+            "https://www.instagram.com/p/ABC/",
+            "https://youtube.com/watch",
+            "https://www.youtube.com/watch?v=abc123&list=xyz",
+            "https://example.com/a?b=c",
+        ):
+            self.assertEqual(fetcher.unwrap(url), url, url)
+
+    def test_a_non_url_parameter_is_not_mistaken_for_a_target(self):
+        url = "https://example.com/x?next=/relative/path&u=notaurl"
+        self.assertEqual(fetcher.unwrap(url), url)
+
+    def test_nesting_terminates(self):
+        inner = "https://example.com/final"
+        once = "https://a.test/l.php?u=" + inner.replace(":", "%3A").replace("/", "%2F")
+        self.assertEqual(fetcher.unwrap(once), inner)
+
+
 class Routing(unittest.TestCase):
     def test_meta_and_image_hosts_try_gallery_dl_first(self):
         for host in ("instagram.com", "m.facebook.com", "pinterest.com"):
