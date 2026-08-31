@@ -27,6 +27,15 @@ MOBILE_UA = (
     "(KHTML, like Gecko) Version/18.4 Mobile/15E148 Safari/604.1"
 )
 
+# Facebook gets a desktop identity. An iPhone UA is redirected to
+# m.facebook.com, whose login page carries two submit buttons and a layout
+# that shifts; the desktop form is a single stable #email / #pass /
+# button[name=login]. Instagram is left on mobile, where it already works.
+DESKTOP_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+)
+
 
 class LoginFailed(Exception):
     pass
@@ -75,7 +84,7 @@ def sign_in(site: str, username: str, password: str, code: str | None = None,
     if site.endswith("instagram.com"):
         return _run(_instagram, username, password, code, say)
     if site.endswith(("facebook.com", "fb.watch")):
-        return _run(_facebook, username, password, code, say)
+        return _run(_facebook, username, password, code, say, mobile=False)
     raise LoginFailed(f"No browser sign-in for {site}. Use the cookies.txt page.")
 
 
@@ -207,7 +216,7 @@ def browser_available(refresh: bool = False) -> tuple[bool, str]:
     return _status_cache
 
 
-def _run(flow, username: str, password: str, code: str | None, say) -> list[dict]:
+def _run(flow, username: str, password: str, code: str | None, say, mobile: bool = True) -> list[dict]:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
@@ -233,11 +242,11 @@ def _run(flow, username: str, password: str, code: str | None, say) -> list[dict
         browser = playwright.chromium.launch(**launch)
         try:
             context = browser.new_context(
-                user_agent=MOBILE_UA,
-                viewport={"width": 430, "height": 932},
-                device_scale_factor=3,
-                is_mobile=True,
-                has_touch=True,
+                user_agent=MOBILE_UA if mobile else DESKTOP_UA,
+                viewport={"width": 430, "height": 932} if mobile else {"width": 1280, "height": 900},
+                device_scale_factor=3 if mobile else 1,
+                is_mobile=mobile,
+                has_touch=mobile,
                 locale="en-US",
             )
             page = context.new_page()
