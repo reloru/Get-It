@@ -25,6 +25,7 @@ import hmac
 import json
 import mimetypes
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -55,6 +56,12 @@ TOKEN = os.environ.get("GETIT_TOKEN") or load_or_create_token(os.path.join(DATA_
 STORE = PreparedStore(os.path.join(DATA_DIR, "work"), ttl_seconds=FILE_TTL)
 COOKIES = CookieJar(os.path.join(DATA_DIR, "cookies"))
 SLOTS = threading.Semaphore(CONCURRENCY)
+
+# In-flight browser sign-ins, keyed by job id. Meta's device approval can
+# sit for minutes waiting for a tap, far longer than a phone browser will
+# hold a request open, so the sign-in runs detached and the page polls.
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
 
 EXTRA_TYPES = {
     ".mp4": "video/mp4",
@@ -254,6 +261,8 @@ class Handler(BaseHTTPRequestHandler):
             self._html(200, self._cookies_page())
         elif path == "/login":
             self._html(200, self._login_page())
+        elif path == "/api/login/status":
+            self._login_status()
         elif path == "/api/status":
             self._json(200, {"ok": True, "tools": installed(), "logins": COOKIES.status(),
                              "settings": {"max_height": MAX_HEIGHT, "max_items": MAX_ITEMS,
@@ -434,21 +443,69 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
+        # Run it in the background and hand back a job id. Meta's device
+        # approval can sit for minutes waiting for a tap on a phone, and a
+        # request held open that long dies in the browser long before the
+        # sign-in finishes.
+        job_id = secrets.token_urlsafe(12)
+        with JOBS_LOCK:
+            JOBS[job_id] = {"state": "running", "message": "Starting...", "site": site}
+
+        threading.Thread(
+            target=self._run_login_job,
+            args=(job_id, site, username, password, code or None),
+            daemon=True,
+            name=f"login-{job_id}",
+        ).start()
+
+        self._json(202, {"ok": True, "job": job_id, "state": "running"})
+
+    @staticmethod
+    def _run_login_job(job_id: str, site: str, username: str, password: str, code: str | None) -> None:
         import metalogin  # imported lazily; only needed on this path
 
+        def say(text: str) -> None:
+            with JOBS_LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id]["message"] = text
+
+        def finish(**fields) -> None:
+            with JOBS_LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id].update(fields)
+
         try:
-            cookies = metalogin.sign_in(site, username, password, code or None)
+            cookies = metalogin.sign_in(site, username, password, code, on_status=say)
         except metalogin.ChallengeRequired as err:
-            self._json(202, {"ok": False, "challenge": True, "error": str(err),
-                             "hint": "Approve the login in your Instagram or Facebook app, then submit "
-                                     "the 6-digit code."})
+            finish(state="challenge", message=str(err))
             return
         except metalogin.LoginFailed as err:
-            self._json(422, {"ok": False, "error": str(err)})
+            finish(state="failed", message=str(err))
+            return
+        except Exception as err:  # noqa: BLE001
+            traceback.print_exc()
+            finish(state="failed", message=f"The sign-in crashed: {err}")
             return
 
-        count = COOKIES.save_browser_cookies(site, cookies)
-        self._json(200, {"ok": True, "site": site, "cookies": count})
+        try:
+            count = COOKIES.save_browser_cookies(site, cookies)
+        except ValueError as err:
+            finish(state="failed", message=str(err))
+            return
+        finish(state="done", message=f"Signed in. Saved {count} cookies for {site}.", cookies=count)
+
+    def _login_status(self) -> None:
+        job_id = (self._query().get("job") or [""])[0]
+        with JOBS_LOCK:
+            job = dict(JOBS.get(job_id) or {})
+        if not job:
+            self._json(404, {"ok": False, "error": "No such sign-in job. Start again."})
+            return
+        # Keep finished jobs briefly so a slow poll still sees the outcome.
+        if job.get("state") in ("done", "failed", "challenge"):
+            with JOBS_LOCK:
+                JOBS.pop(job_id, None)
+        self._json(200, {"ok": True, **job})
 
     # ---------------- pages ----------------
 
@@ -584,23 +641,38 @@ disk. Only the resulting cookies are stored.</p>
 <p id=msg class=mut></p>
 <script>
 async function go(){{
-  const msg=document.getElementById('msg'); msg.textContent='Signing in, this takes a moment...';
+  const msg=document.getElementById('msg');
   msg.className='mut';
+  msg.style.userSelect='text'; msg.style.webkitUserSelect='text'; msg.style.wordBreak='break-word';
+  msg.textContent='Starting...';
+
   const r=await fetch('/api/login',{{method:'POST',
     headers:{{'Authorization':'Bearer {TOKEN}','Content-Type':'application/json'}},
     body:JSON.stringify({{site:document.getElementById('site').value,
       username:document.getElementById('u').value,
       password:document.getElementById('p').value,
       code:document.getElementById('c').value}})}});
-  const d=await r.json();
-  if(d.ok){{ msg.textContent='Signed in. Saved '+d.cookies+' cookies.'; msg.className='ok';
-             document.getElementById('p').value=''; }}
-  else {{
-    msg.textContent=(d.error||'Failed')+(d.hint?' — '+d.hint:'');
-    msg.className='bad';
-    msg.style.userSelect='text';
-    msg.style.webkitUserSelect='text';
-    msg.style.wordBreak='break-word';
+  const started=await r.json();
+  if(!started.ok||!started.job){{
+    msg.textContent=(started.error||'Failed')+(started.hint?' — '+started.hint:'');
+    msg.className='bad'; return;
+  }}
+  document.getElementById('p').value='';
+
+  // The sign-in runs on the box. Meta's device approval can sit for minutes
+  // waiting for a tap, so poll rather than holding a request open.
+  for(;;){{
+    await new Promise(function(f){{setTimeout(f,2500);}});
+    let d;
+    try{{
+      const s=await fetch('/api/login/status?job='+encodeURIComponent(started.job),
+        {{headers:{{'Authorization':'Bearer {TOKEN}'}}}});
+      d=await s.json();
+    }}catch(e){{ continue; }}
+    if(!d.ok){{ msg.textContent=d.error||'Lost track of the sign-in.'; msg.className='bad'; return; }}
+    msg.textContent=d.message||d.state;
+    if(d.state==='done'){{ msg.className='ok'; return; }}
+    if(d.state==='failed'||d.state==='challenge'){{ msg.className='bad'; return; }}
   }}
 }}
 </script>
