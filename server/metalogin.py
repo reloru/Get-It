@@ -64,13 +64,80 @@ def _dismiss_banners(page) -> None:
             continue
 
 
-def sign_in(site: str, username: str, password: str, code: str | None = None) -> list[dict]:
-    """Sign in and return cookies in Playwright's dict shape."""
+def sign_in(site: str, username: str, password: str, code: str | None = None,
+            on_status=None) -> list[dict]:
+    """Sign in and return cookies in Playwright's dict shape.
+
+    `on_status(text)` is called as the flow progresses, so a caller can show
+    "waiting for you to approve on your phone" rather than appearing hung.
+    """
+    say = on_status or (lambda _text: None)
     if site.endswith("instagram.com"):
-        return _run(_instagram, username, password, code)
+        return _run(_instagram, username, password, code, say)
     if site.endswith(("facebook.com", "fb.watch")):
-        return _run(_facebook, username, password, code)
+        return _run(_facebook, username, password, code, say)
     raise LoginFailed(f"No browser sign-in for {site}. Use the cookies.txt page.")
+
+
+# Meta's device-approval checkpoint. The password was accepted; it now wants
+# a tap in the app on a phone that is already signed in. The page sits on
+# "waiting for approval" and swaps in a session the moment you tap, so the
+# only correct behaviour is to keep the browser open and watch for it.
+APPROVAL_MARKERS = (
+    "check your notifications",
+    "waiting for approval",
+    "approve the login",
+    "approve from the other device",
+    "we sent a notification",
+)
+
+APPROVAL_WAIT_SECONDS = 300
+
+
+def _session_cookie(page, name: str) -> bool:
+    try:
+        return any(c["name"] == name and c.get("value") for c in page.context.cookies())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _body_text(page) -> str:
+    try:
+        return (page.locator("body").inner_text(timeout=4000) or "").lower()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _await_approval(page, cookie_name: str, say) -> bool:
+    """Sit on the checkpoint until the tap happens. True if a session appeared."""
+    body = _body_text(page)
+    if not any(marker in body for marker in APPROVAL_MARKERS):
+        return False
+
+    say(
+        "Instagram sent a login request to your phone. Open the Instagram app and approve it "
+        "— this page keeps waiting. If no notification arrived, look under "
+        "Settings → Accounts Centre → Password and security → Where you're logged in, "
+        "or just open the app and watch for the prompt."
+    )
+
+    deadline = time.time() + APPROVAL_WAIT_SECONDS
+    while time.time() < deadline:
+        if _session_cookie(page, cookie_name):
+            say("Approved. Saving the session.")
+            return True
+        page.wait_for_timeout(3000)
+        try:
+            # The page swaps itself out on approval; nudge it if it stalls.
+            if "approve" not in _body_text(page) and _session_cookie(page, cookie_name):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+
+    raise ChallengeRequired(
+        f"Waited {APPROVAL_WAIT_SECONDS // 60} minutes and the login was never approved. "
+        "Open the Instagram app, approve the login request, then sign in here again."
+    )
 
 
 def system_chromium() -> str | None:
@@ -140,7 +207,7 @@ def browser_available(refresh: bool = False) -> tuple[bool, str]:
     return _status_cache
 
 
-def _run(flow, username: str, password: str, code: str | None) -> list[dict]:
+def _run(flow, username: str, password: str, code: str | None, say) -> list[dict]:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
@@ -174,7 +241,7 @@ def _run(flow, username: str, password: str, code: str | None) -> list[dict]:
                 locale="en-US",
             )
             page = context.new_page()
-            flow(page, username, password, code)
+            flow(page, username, password, code, say)
             cookies = context.cookies()
             if not cookies:
                 raise LoginFailed("Signed in but the browser returned no cookies.")
@@ -183,7 +250,8 @@ def _run(flow, username: str, password: str, code: str | None) -> list[dict]:
             browser.close()
 
 
-def _instagram(page, username: str, password: str, code: str | None) -> None:
+def _instagram(page, username: str, password: str, code: str | None, say) -> None:
+    say("Opening Instagram...")
     page.goto("https://www.instagram.com/accounts/login/", wait_until="domcontentloaded", timeout=60000)
     _dismiss_banners(page)
 
@@ -203,6 +271,7 @@ def _instagram(page, username: str, password: str, code: str | None) -> None:
     else:
         pass_box.press("Enter")
 
+    say("Submitted credentials...")
     page.wait_for_timeout(6000)
 
     # Two-factor
@@ -220,6 +289,8 @@ def _instagram(page, username: str, password: str, code: str | None) -> None:
             code_box.press("Enter")
         page.wait_for_timeout(6000)
 
+    if _await_approval(page, 'sessionid', say):
+        return
     _check_instagram(page)
 
 
@@ -282,7 +353,8 @@ def _check_instagram(page) -> None:
     )
 
 
-def _facebook(page, username: str, password: str, code: str | None) -> None:
+def _facebook(page, username: str, password: str, code: str | None, say) -> None:
+    say("Opening Facebook...")
     page.goto("https://www.facebook.com/login/", wait_until="domcontentloaded", timeout=60000)
     _dismiss_banners(page)
 
@@ -317,6 +389,8 @@ def _facebook(page, username: str, password: str, code: str | None) -> None:
             code_box.press("Enter")
         page.wait_for_timeout(7000)
 
+    if _await_approval(page, 'xs', say):
+        return
     _check_facebook(page)
 
 
