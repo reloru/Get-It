@@ -31,6 +31,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -62,6 +63,8 @@ SLOTS = threading.Semaphore(CONCURRENCY)
 # hold a request open, so the sign-in runs detached and the page polls.
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+# How long a paused sign-in waits for a code before giving up.
+CODE_WAIT_SECONDS = int(os.environ.get("GETIT_CODE_WAIT", "420"))
 
 EXTRA_TYPES = {
     ".mp4": "video/mp4",
@@ -282,6 +285,8 @@ class Handler(BaseHTTPRequestHandler):
             self._save_cookies()
         elif path == "/api/login":
             self._browser_login()
+        elif path == "/api/login/code":
+            self._supply_code()
         else:
             self._json(404, {"ok": False, "error": f"No route for {path}"})
 
@@ -474,8 +479,30 @@ class Handler(BaseHTTPRequestHandler):
                 if job_id in JOBS:
                     JOBS[job_id].update(fields)
 
+        def ask_for_code(prompt: str) -> str | None:
+            """Pause the job until a code is posted, keeping the browser alive.
+
+            A texted code is bound to the login attempt that requested it, so
+            collecting it in a separate later attempt cannot work.
+            """
+            with JOBS_LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id].update(state="need_code", message=prompt, code=None)
+            deadline = time.time() + CODE_WAIT_SECONDS
+            while time.time() < deadline:
+                time.sleep(1.5)
+                with JOBS_LOCK:
+                    supplied = (JOBS.get(job_id) or {}).get("code")
+                if supplied:
+                    with JOBS_LOCK:
+                        if job_id in JOBS:
+                            JOBS[job_id].update(state="running", message="Submitting the code...")
+                    return str(supplied)
+            return None
+
         try:
-            cookies = metalogin.sign_in(site, username, password, code, on_status=say)
+            cookies = metalogin.sign_in(site, username, password, code,
+                                        on_status=say, ask_for_code=ask_for_code)
         except metalogin.ChallengeRequired as err:
             finish(state="challenge", message=str(err))
             return
@@ -494,6 +521,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         finish(state="done", message=f"Signed in. Saved {count} cookies for {site}.", cookies=count)
 
+    def _supply_code(self) -> None:
+        data = read_json_body(self._body())
+        job_id = str(data.get("job") or "")
+        supplied = str(data.get("code") or "").strip()
+        if not supplied:
+            self._json(400, {"ok": False, "error": "No code given."})
+            return
+        with JOBS_LOCK:
+            job = JOBS.get(job_id)
+            if not job:
+                self._json(404, {"ok": False, "error": "That sign-in is no longer running."})
+                return
+            job["code"] = supplied
+        self._json(200, {"ok": True})
+
     def _login_status(self) -> None:
         job_id = (self._query().get("job") or [""])[0]
         with JOBS_LOCK:
@@ -502,6 +544,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "error": "No such sign-in job. Start again."})
             return
         # Keep finished jobs briefly so a slow poll still sees the outcome.
+        job.pop("code", None)
         if job.get("state") in ("done", "failed", "challenge"):
             with JOBS_LOCK:
                 JOBS.pop(job_id, None)
@@ -635,10 +678,15 @@ disk. Only the resulting cookies are stored.</p>
 <input id=u autocapitalize=off autocorrect=off autocomplete=username>
 <label for=p>Password</label>
 <input id=p type=password autocomplete=current-password>
-<label for=c>Two-factor code <span class=mut>(only if asked)</span></label>
+<label for=c>Two-factor code <span class=mut>(leave blank — you will be asked)</span></label>
 <input id=c inputmode=numeric autocomplete=one-time-code placeholder="123456">
 <button onclick=go()>Sign in</button>
 <p id=msg class=mut></p>
+<div id=codebox hidden>
+  <label for=c2>Enter the code Meta just sent</label>
+  <input id=c2 inputmode=numeric autocomplete=one-time-code placeholder="123456">
+  <button onclick=sendCode()>Submit code</button>
+</div>
 <script>
 async function go(){{
   const msg=document.getElementById('msg');
@@ -658,6 +706,7 @@ async function go(){{
     msg.className='bad'; return;
   }}
   document.getElementById('p').value='';
+  window.__job = started.job;
 
   // The sign-in runs on the box. Meta's device approval can sit for minutes
   // waiting for a tap, so poll rather than holding a request open.
@@ -671,8 +720,14 @@ async function go(){{
     }}catch(e){{ continue; }}
     if(!d.ok){{ msg.textContent=d.error||'Lost track of the sign-in.'; msg.className='bad'; return; }}
     msg.textContent=d.message||d.state;
-    if(d.state==='done'){{ msg.className='ok'; return; }}
-    if(d.state==='failed'||d.state==='challenge'){{ msg.className='bad'; return; }}
+    // The browser on the box is parked on the challenge page holding the
+    // session open, which is what keeps a texted code valid.
+    document.getElementById('codebox').hidden = (d.state !== 'need_code');
+    if(d.state==='need_code'){{ document.getElementById('c2').focus(); }}
+    if(d.state==='done'){{ msg.className='ok';
+      document.getElementById('codebox').hidden = true; return; }}
+    if(d.state==='failed'||d.state==='challenge'){{ msg.className='bad';
+      document.getElementById('codebox').hidden = true; return; }}
   }}
 }}
 </script>
