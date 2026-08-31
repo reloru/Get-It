@@ -171,8 +171,15 @@ if [[ $WITH_TAILSCALE -eq 1 ]]; then
   # most reliable signal that Funnel came up — it prints the live URL under
   # "Available on the internet:".
   echo
-  funnel_out=$(tailscale funnel --bg "$PORT" 2>&1 || true)
-  printf '%s\n\n' "$funnel_out"
+  # tee, not capture. The first time Funnel runs on a tailnet the command
+  # blocks on a one-time approval URL that it prints while waiting, so
+  # capturing the output hides the very thing being waited for and the
+  # install looks hung with no way to tell why.
+  funnel_log=$(mktemp)
+  tailscale funnel --bg "$PORT" 2>&1 | tee "$funnel_log" || true
+  funnel_out=$(cat "$funnel_log")
+  rm -f "$funnel_log"
+  echo
 
   PUBLIC_URL=$(printf '%s' "$funnel_out" \
     | grep -oE 'https://[A-Za-z0-9._-]+\.ts\.net' | head -1 || true)
