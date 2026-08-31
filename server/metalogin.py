@@ -74,17 +74,23 @@ def _dismiss_banners(page) -> None:
 
 
 def sign_in(site: str, username: str, password: str, code: str | None = None,
-            on_status=None) -> list[dict]:
+            on_status=None, ask_for_code=None) -> list[dict]:
     """Sign in and return cookies in Playwright's dict shape.
 
-    `on_status(text)` is called as the flow progresses, so a caller can show
-    "waiting for you to approve on your phone" rather than appearing hung.
+    `on_status(text)` reports progress, so a caller can show "waiting for you
+    to approve on your phone" rather than appearing hung.
+
+    `ask_for_code(prompt)` blocks until a code is supplied, and is the whole
+    reason this can handle SMS at all: a texted code is bound to the login
+    attempt that asked for it. Collecting it in a later, separate attempt
+    cannot work, so the browser has to stay on the challenge page and wait.
     """
     say = on_status or (lambda _text: None)
+    ask = ask_for_code or (lambda _prompt: None)
     if site.endswith("instagram.com"):
-        return _run(_instagram, username, password, code, say)
+        return _run(_instagram, username, password, code, say, ask)
     if site.endswith(("facebook.com", "fb.watch")):
-        return _run(_facebook, username, password, code, say, mobile=False)
+        return _run(_facebook, username, password, code, say, ask, mobile=False)
     raise LoginFailed(f"No browser sign-in for {site}. Use the cookies.txt page.")
 
 
@@ -101,6 +107,47 @@ APPROVAL_MARKERS = (
 )
 
 APPROVAL_WAIT_SECONDS = 300
+
+
+def _trigger_code_send(page, say) -> None:
+    """Get the challenge to actually dispatch a code.
+
+    A texted or emailed code is only sent once something on the page asks for
+    it. Nothing arrives while the page merely sits there, which is why an
+    earlier attempt produced no SMS at all.
+    """
+    for selector in (
+        "input[value*='Text' i]",
+        "div[role='button']:has-text('Text message')",
+        "div[role='button']:has-text('Send code')",
+        "button:has-text('Send code')",
+        "button:has-text('Continue')",
+        "div[role='button']:has-text('Continue')",
+        "button[name='submit[Continue]']",
+        "button[type='submit']",
+    ):
+        try:
+            element = page.locator(selector).first
+            if element.count() > 0 and element.is_visible():
+                element.click(timeout=4000)
+                say("Asked Facebook to send the code.")
+                page.wait_for_timeout(4000)
+                return
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _collect_code(page, code: str | None, ask, say, prompt: str) -> str | None:
+    """The supplied code, or one asked for while the page stays open."""
+    if code:
+        return code
+    say(prompt)
+    supplied = ask(prompt)
+    if not supplied:
+        raise ChallengeRequired(
+            "No code was entered in time. Start the sign-in again when you have it."
+        )
+    return supplied
 
 
 def _session_cookie(page, name: str) -> bool:
@@ -216,7 +263,7 @@ def browser_available(refresh: bool = False) -> tuple[bool, str]:
     return _status_cache
 
 
-def _run(flow, username: str, password: str, code: str | None, say, mobile: bool = True) -> list[dict]:
+def _run(flow, username: str, password: str, code: str | None, say, ask, mobile: bool = True) -> list[dict]:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
@@ -250,7 +297,7 @@ def _run(flow, username: str, password: str, code: str | None, say, mobile: bool
                 locale="en-US",
             )
             page = context.new_page()
-            flow(page, username, password, code, say)
+            flow(page, username, password, code, say, ask)
             cookies = context.cookies()
             if not cookies:
                 raise LoginFailed("Signed in but the browser returned no cookies.")
@@ -259,7 +306,7 @@ def _run(flow, username: str, password: str, code: str | None, say, mobile: bool
             browser.close()
 
 
-def _instagram(page, username: str, password: str, code: str | None, say) -> None:
+def _instagram(page, username: str, password: str, code: str | None, say, ask) -> None:
     say("Opening Instagram...")
     page.goto("https://www.instagram.com/accounts/login/", wait_until="domcontentloaded", timeout=60000)
     _dismiss_banners(page)
@@ -287,8 +334,11 @@ def _instagram(page, username: str, password: str, code: str | None, say) -> Non
     code_box = _first(page, ["input[name='verificationCode']", "input[name='security_code']",
                              "input[autocomplete='one-time-code']"], 6000)
     if code_box:
-        if not code:
-            raise ChallengeRequired("Instagram asked for a two-factor code.")
+        code = _collect_code(
+            page, code, ask, say,
+            "Instagram sent a login code. Enter it below — this page is holding the session "
+            "open, so the code stays valid.",
+        )
         code_box.fill(code)
         confirm = _first(page, ["button[type='button']:has-text('Confirm')",
                                 "button[type='submit']", "div[role='button']:has-text('Confirm')"], 5000)
@@ -362,7 +412,7 @@ def _check_instagram(page) -> None:
     )
 
 
-def _facebook(page, username: str, password: str, code: str | None, say) -> None:
+def _facebook(page, username: str, password: str, code: str | None, say, ask) -> None:
     say("Opening Facebook...")
     page.goto("https://www.facebook.com/login/", wait_until="domcontentloaded", timeout=60000)
     _dismiss_banners(page)
@@ -427,17 +477,12 @@ def _facebook(page, username: str, password: str, code: str | None, say) -> None
     # short probe finds an empty body and no inputs — which read as a failure
     # when it is actually a normal challenge.
     if any(marker in page.url for marker in ("two_step_verification", "two_factor", "checkpoint")):
-        say("Facebook accepted the password and is asking for a two-factor code.")
-        if not code:
-            raise ChallengeRequired(
-                "Facebook accepted your password and wants a two-factor code. Get the code "
-                "(Facebook app, SMS, or your authenticator), then sign in here again with it "
-                "in the code field."
-            )
+        say("Facebook accepted the password. Working through its two-step check...")
         try:
             page.wait_for_load_state("networkidle", timeout=20000)
         except Exception:  # noqa: BLE001
             pass
+        _trigger_code_send(page, say)
 
     code_box = _first(page, [
         "input[name='approvals_code']",
@@ -450,11 +495,11 @@ def _facebook(page, username: str, password: str, code: str | None, say) -> None
         "input[placeholder*='code' i]",
     ], 20000)
     if code_box:
-        if not code:
-            raise ChallengeRequired(
-                "Facebook accepted your password and wants a two-factor code. Sign in again "
-                "with the code filled in."
-            )
+        code = _collect_code(
+            page, code, ask, say,
+            "Facebook accepted your password and sent a login code. Enter it below — this "
+            "page is holding the session open, so the code stays valid.",
+        )
         say("Submitting the two-factor code...")
         code_box.fill(code)
         confirm = _first(page, [
