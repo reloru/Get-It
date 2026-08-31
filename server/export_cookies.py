@@ -29,10 +29,18 @@ import time
 import urllib.error
 import urllib.request
 
+# Spelled out rather than relying on "~": this normally runs under sudo, so
+# expanduser gives /root while the browser's profile is in the login user's
+# home. Snap keeps its own tree under ~/snap, which is where Ubuntu's Firefox
+# actually writes.
 DEFAULT_PROFILE_GLOBS = (
+    "/home/*/snap/firefox/common/.mozilla/firefox/*.default*",
+    "/home/*/.mozilla/firefox/*.default*",
+    "/root/snap/firefox/common/.mozilla/firefox/*.default*",
+    "/root/.mozilla/firefox/*.default*",
+    # Earlier layouts, so an install made before this still exports.
     "/home/*/.remote-browser",
     "/home/*/.remote-browser/*.default*",
-    "/root/.remote-browser",
     "/var/lib/remote-browser/profile",
     "/var/lib/remote-browser/profile/*.default*",
     os.path.expanduser("~/.mozilla/firefox/*.default*"),
