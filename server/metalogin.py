@@ -368,13 +368,50 @@ def _facebook(page, username: str, password: str, code: str | None, say) -> None
     user_box.fill(username)
     pass_box.fill(password)
 
-    submit = _first(page, ["button[name='login']", "button[type='submit']", "#loginbutton"], 5000)
+    # m.facebook.com carries two submit buttons ("Log in" and "Create new
+    # account"), so clicking the first submit found is a coin flip that lands
+    # you back on the login form with no error — which is exactly what a real
+    # run produced. Name the button, and confirm the click actually did
+    # something before believing it.
+    before = page.url
+    say("Submitting credentials...")
+    submit = _first(page, [
+        "button[name='login']",
+        "#loginbutton",
+        "button[data-testid='royal_login_button']",
+        "button:has-text('Log in')",
+        "button:has-text('Log In')",
+        "input[type='submit'][value*='Log' i]",
+    ], 6000)
     if submit:
-        submit.click()
+        try:
+            submit.click()
+        except Exception:  # noqa: BLE001
+            pass_box.press("Enter")
     else:
         pass_box.press("Enter")
 
     page.wait_for_timeout(7000)
+
+    # Still on the same login form and no session: the click missed. Submitting
+    # the form directly does not depend on finding the right button at all.
+    if page.url == before and not _session_cookie(page, "c_user"):
+        say("Retrying the submit...")
+        try:
+            pass_box.press("Enter")
+            page.wait_for_timeout(5000)
+        except Exception:  # noqa: BLE001
+            pass
+        if page.url == before and not _session_cookie(page, "c_user"):
+            try:
+                page.evaluate(
+                    "() => { const f = document.querySelector('form[action*=\"login\"]')"
+                    " || document.querySelector('input[name=pass]')?.closest('form');"
+                    " if (f) f.submit(); }"
+                )
+                page.wait_for_timeout(7000)
+            except Exception:  # noqa: BLE001
+                pass
 
     code_box = _first(page, ["input[name='approvals_code']", "input[autocomplete='one-time-code']",
                              "input#approvals_code"], 6000)
