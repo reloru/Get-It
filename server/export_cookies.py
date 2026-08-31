@@ -30,6 +30,9 @@ import urllib.error
 import urllib.request
 
 DEFAULT_PROFILE_GLOBS = (
+    "/home/*/.remote-browser",
+    "/home/*/.remote-browser/*.default*",
+    "/root/.remote-browser",
     "/var/lib/remote-browser/profile",
     "/var/lib/remote-browser/profile/*.default*",
     os.path.expanduser("~/.mozilla/firefox/*.default*"),
