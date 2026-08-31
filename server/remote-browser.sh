@@ -23,13 +23,15 @@ VNC_PORT=5900
 WEB_PORT=6080
 SCREEN="${SCREEN_SIZE:-1280x800x24}"
 BROWSER_USER="${SUDO_USER:-ubuntu}"
-# Under the browser user's own home, not /var/lib. Ubuntu ships Firefox as a
-# snap, and snap confinement cannot read an arbitrary system path — it fails
-# with "Your Firefox profile cannot be loaded", which reads like a corrupt
-# profile rather than a sandbox refusing access.
+# No --profile at all: Firefox picks its own default location and gets it
+# right whether it is a snap or a deb. Two attempts at choosing a path both
+# failed the same way — /var/lib is outside snap confinement entirely, and a
+# dotted directory in $HOME is refused too, because snap's home interface
+# only grants non-hidden files. Both surface as "Your Firefox profile cannot
+# be loaded", which reads like a corrupt profile rather than a sandbox
+# saying no. export_cookies finds the default profile by glob.
 BROWSER_HOME="$(getent passwd "${SUDO_USER:-ubuntu}" | cut -d: -f6)"
 BROWSER_HOME="${BROWSER_HOME:-/home/${SUDO_USER:-ubuntu}}"
-PROFILE="$BROWSER_HOME/.remote-browser"
 
 [[ $EUID -eq 0 ]] || { echo "Run with sudo." >&2; exit 1; }
 
@@ -52,7 +54,7 @@ if [[ ! -f /swapfile ]] && [[ $(free -m | awk '/^Mem:/{print $2}') -lt 2000 ]]; 
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-install -d -o "$BROWSER_USER" -g "$BROWSER_USER" -m 700 "$PROFILE"
+
 
 say "Writing services"
 cat >/etc/systemd/system/rb-display.service <<UNIT
@@ -74,7 +76,7 @@ Requires=rb-display.service
 User=$BROWSER_USER
 Environment=DISPLAY=:1
 Environment=HOME=$BROWSER_HOME
-ExecStart=$BROWSER_BIN --profile $PROFILE --no-remote
+ExecStart=$BROWSER_BIN --no-remote
 Restart=always
 RestartSec=3
 [Install]
@@ -110,15 +112,17 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now rb-display rb-vnc rb-firefox rb-web >/dev/null
 
-say "Publishing to your tailnet (not the public internet)"
+say "Finding the tailnet address"
+# The plain tailnet IP, deliberately. `tailscale serve` needs HTTPS certs
+# enabled on the tailnet; without them it advertises an https:// URL that
+# will not load, which is worse than no URL at all. Over the tailnet, http
+# is already encrypted by WireGuard — the browser's "not secure" badge only
+# means there is no TLS layered on top of that.
 if command -v tailscale >/dev/null 2>&1; then
-  # serve, not funnel. Devices on your tailnet only.
-  tailscale serve --bg "$WEB_PORT" 2>&1 || true
-  host=$(tailscale status --json 2>/dev/null \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
+  tsip=$(tailscale ip -4 2>/dev/null | head -1 || true)
 else
-  host=""
-  echo "  Tailscale is not installed here. Install it, then: tailscale serve --bg $WEB_PORT"
+  tsip=""
+  echo "  Tailscale is not installed here."
 fi
 
 install -m 755 "$(dirname "${BASH_SOURCE[0]}")/export_cookies.py" /usr/local/bin/export-cookies 2>/dev/null || true
@@ -126,18 +130,20 @@ install -m 755 "$(dirname "${BASH_SOURCE[0]}")/export_cookies.py" /usr/local/bin
 say "Done"
 cat <<INFO
 
-  Open this on your iPhone (Tailscale must be on):
+  Open this on your iPhone, with Tailscale on:
 
-    ${host:+https://$host/vnc.html?autoconnect=1&resize=scale}
-    ${host:-https://YOUR-HOST/vnc.html?autoconnect=1&resize=scale}
+    http://${tsip:-YOUR-TAILNET-IP}:$WEB_PORT/vnc.html?autoconnect=1&resize=scale
 
-  Sign in to whatever site you need, as yourself, in a real browser.
-  Then send its cookies to Get It:
+  Firefox appears. Sign in to whatever site you need, as yourself.
+
+  Then come back here and send its cookies to Get It:
 
     sudo export-cookies --site facebook.com \\
       --to https://YOUR-GETIT-HOST --token YOUR_TOKEN
 
-  Profile : $PROFILE
+  http is correct above. Tailscale encrypts it with WireGuard; the browser
+  only warns because there is no TLS on top.
+
   Logs    : journalctl -u rb-firefox -f
 
 INFO
