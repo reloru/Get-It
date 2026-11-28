@@ -189,15 +189,25 @@ class CookieJar:
 
     def save_text(self, site: str, text: str) -> int:
         """Store a Netscape cookies.txt. Returns the number of cookie lines."""
-        lines = [ln.rstrip("\r") for ln in text.replace("\r\n", "\n").split("\n")]
-        kept = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+        kept = []
+        for raw in text.replace("\r\n", "\n").split("\n"):
+            line = raw.strip()
+            # "#HttpOnly_" is not a comment: it marks an httpOnly cookie, and
+            # those are the session cookies that actually sign you in.
+            # yt-dlp reads the prefix itself, so the line is kept as written.
+            if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
+                continue
+            # Copying from a phone often turns the tabs into runs of spaces.
+            # The first six fields never contain whitespace, so splitting at
+            # most six times leaves the value intact.
+            fields = line.split("\t") if "\t" in line else line.split(None, 6)
+            if len(fields) < 7:
+                raise ValueError(
+                    "That does not look like cookies.txt — each line needs 7 fields."
+                )
+            kept.append("\t".join(fields))
         if not kept:
             raise ValueError("No cookie lines found. Expected Netscape cookies.txt format.")
-        for line in kept:
-            if len(line.split("\t")) < 7:
-                raise ValueError(
-                    "That does not look like cookies.txt — lines must be tab-separated with 7 fields."
-                )
         body = "# Netscape HTTP Cookie File\n" + "\n".join(kept) + "\n"
         self._write(self.path_for_site(site), body)
         return len(kept)

@@ -10,6 +10,7 @@ that holds a live session.
 
 from __future__ import annotations
 
+import http.cookiejar
 import os
 import sys
 import tempfile
@@ -215,6 +216,30 @@ class Cookies(unittest.TestCase):
             for bad in ("", "   ", "# only a comment\n", "not tab separated at all"):
                 with self.assertRaises(ValueError):
                     jar.save_text("instagram.com", bad)
+
+    def test_httponly_cookies_are_kept_and_readable(self):
+        """Cookie-Editor marks session cookies "#HttpOnly_"; dropping them
+        as comments threw away the login itself."""
+        text = (
+            "# Netscape HTTP Cookie File\n"
+            "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1830210326\t__Secure-3PSID\tg.a000xyz\n"
+            ".youtube.com\tTRUE\t/\tTRUE\t1830210326\tSAPISID\tabc/def\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            self.assertEqual(jar.save_text("youtube.com", text), 2)
+            loaded = http.cookiejar.MozillaCookieJar(jar.path_for_site("youtube.com"))
+            loaded.load()
+            self.assertEqual({c.name for c in loaded}, {"__Secure-3PSID", "SAPISID"})
+
+    def test_tabs_turned_into_spaces_by_a_phone_paste_still_work(self):
+        text = "#HttpOnly_.youtube.com    TRUE    /    TRUE    1830403314    LOGIN_INFO    AF:QU==\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(tmp)
+            self.assertEqual(jar.save_text("youtube.com", text), 1)
+            loaded = http.cookiejar.MozillaCookieJar(jar.path_for_site("youtube.com"))
+            loaded.load()
+            self.assertEqual([(c.name, c.value) for c in loaded], [("LOGIN_INFO", "AF:QU==")])
 
     def test_a_meta_login_covers_its_sibling(self):
         with tempfile.TemporaryDirectory() as tmp:
