@@ -87,9 +87,14 @@ def sign_in(site: str, username: str, password: str, code: str | None = None,
     """
     say = on_status or (lambda _text: None)
     ask = ask_for_code or (lambda _prompt: None)
-    if site.endswith("instagram.com"):
+    # The domain or a subdomain of it. Bare endswith would send
+    # notinstagram.com through the Instagram flow.
+    def under(*domains: str) -> bool:
+        return any(site == d or site.endswith("." + d) for d in domains)
+
+    if under("instagram.com"):
         return _run(_instagram, username, password, code, say, ask)
-    if site.endswith(("facebook.com", "fb.watch")):
+    if under("facebook.com", "fb.watch"):
         return _run(_facebook, username, password, code, say, ask, mobile=False)
     raise LoginFailed(f"No browser sign-in for {site}. Use the cookies.txt page.")
 
