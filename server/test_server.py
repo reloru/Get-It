@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import shutil
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -165,6 +166,24 @@ class Rejection(unittest.TestCase):
             "instagram.com", ["gallery-dl: HTTP 429 rate-limit"], had_cookies=True
         )
         self.assertIn("expired", message.lower())
+
+    def test_youtube_bot_gate_is_not_called_private(self):
+        """The real error from a datacenter IP, on a public video."""
+        err = ["yt-dlp: ERROR: [youtube] xwhBRJStz7w: Sign in to confirm you’re not a bot. "
+               "This helps protect our community."]
+        message, hint, _ = fetcher._diagnose("youtu.be", err, had_cookies=False)
+        self.assertNotIn("not public", message)
+        self.assertIn("bot", message)
+        self.assertIn("/cookies", hint)
+        message, _hint, _ = fetcher._diagnose("youtu.be", err, had_cookies=True)
+        self.assertIn("rejected", message)
+
+    def test_node_is_offered_to_ytdlp_when_present(self):
+        cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, None)
+        if shutil.which("node"):
+            self.assertEqual(cmd[cmd.index("--js-runtimes") + 1], "node")
+        else:
+            self.assertNotIn("--js-runtimes", cmd)
 
     def test_drm_is_named(self):
         message, _hint, _ = fetcher._diagnose("x.test", ["drm protected stream"], had_cookies=False)
