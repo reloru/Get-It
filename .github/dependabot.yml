@@ -1,0 +1,25 @@
+version: 2
+updates:
+  # Everything here is a development dependency of the status Worker
+  # (vitest, wrangler, workers-types, typescript). Nothing in it ships.
+  #
+  # Minor and patch updates arrive as one weekly PR instead of one per
+  # package, so they never conflict with each other over package-lock.json.
+  # Majors stay out of the group and get their own PRs: one that breaks the
+  # tests then sits on its own without holding back every other update.
+  #
+  # The "Merge Dependabot updates" job in deploy.yml merges any of these
+  # once the server and Worker tests pass.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      dev-minor-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]

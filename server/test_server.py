@@ -303,6 +303,19 @@ class BrowserDetection(unittest.TestCase):
         self.metalogin._status_cache = None
         self._saved = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
 
+    def test_sign_in_routes_only_real_meta_domains(self):
+        """A lookalike domain must not be sent through a Meta login flow."""
+        real_run = self.metalogin._run
+        self.metalogin._run = lambda flow, *a, **k: flow.__name__
+        try:
+            self.assertEqual(self.metalogin.sign_in("www.instagram.com", "u", "p"), "_instagram")
+            self.assertEqual(self.metalogin.sign_in("m.facebook.com", "u", "p"), "_facebook")
+            for fake in ("notinstagram.com", "evilfacebook.com"):
+                with self.assertRaises(self.metalogin.LoginFailed):
+                    self.metalogin.sign_in(fake, "u", "p")
+        finally:
+            self.metalogin._run = real_run
+
     def tearDown(self):
         self.metalogin._status_cache = None
         if self._saved is None:
