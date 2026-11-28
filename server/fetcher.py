@@ -254,6 +254,11 @@ def _ytdlp_cmd(url: str, outdir: str, prefer: str, max_height: int, cookies: str
         # were working fine.
         "-f", fmt,
         "-S", sort,
+        # yt-dlp now solves YouTube's player challenges in JavaScript and
+        # only looks for deno unless told otherwise; without a runtime it
+        # warns that extraction is deprecated and formats may be missing.
+        # node is what this box has.
+        *(["--js-runtimes", "node"] if shutil.which("node") else []),
         "-o", os.path.join(outdir, "%(title).80s-%(id)s.%(ext)s"),
         "--dump-json",
         "--no-simulate",
@@ -508,6 +513,24 @@ def _diagnose(host: str, errors: list[str], had_cookies: bool) -> tuple[str, str
     detail = " | ".join(errors)[:800]
 
     meta = _matches(host, ("instagram.com", "facebook.com", "fb.watch"))
+
+    # YouTube gates whole datacenter IP ranges, public videos included. Left
+    # to the generic sign-in branch below this read "That post is not
+    # public", which is false and points at the wrong fix.
+    if "not a bot" in blob:
+        if had_cookies:
+            return (
+                "YouTube rejected the saved cookies.",
+                "Export fresh ones: private window, sign in, open youtube.com/robots.txt, "
+                "Cookie-Editor → Netscape, paste at /cookies as youtube.com, close the window.",
+                detail,
+            )
+        return (
+            "YouTube is blocking this server as a bot.",
+            "Add YouTube cookies: private window, sign in, open youtube.com/robots.txt, "
+            "Cookie-Editor → Netscape, paste at /cookies as youtube.com, close the window.",
+            detail,
+        )
 
     if "login" in blob or "sign in" in blob or "authentication" in blob or "rate-limit" in blob or "429" in blob:
         if meta and not had_cookies:
