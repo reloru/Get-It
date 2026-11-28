@@ -211,20 +211,28 @@ def _collect(directory: str) -> list[str]:
 
 
 def _ytdlp_cmd(url: str, outdir: str, prefer: str, max_height: int, cookies: str | None) -> list[str]:
-    # Ask for H.264 + AAC before anything else so the common case needs no
-    # re-encode at all. The later fallbacks accept whatever exists and let
-    # normalisation deal with it, which is how a VP9-only or AV1-only source
-    # still ends up playable rather than rejected.
+    # Quality preferences belong in --format-sort, not in the -f filter, and
+    # the resolution ceiling belongs with them.
+    #
+    # Two defects lived in the hard-filtered selector this replaces. First,
+    # "height<=N" measures the long side, so any vertical video — a Reel, a
+    # Short, anything shot on a phone — is 1080x1920 and fails a 1080 cap,
+    # dropping the request onto whatever small rendition does fit. RedGifs
+    # offered 1080x1920 and 270x480 and the cap chose 270x480. Second,
+    # requiring vcodec^=avc1 skipped the preferred branches entirely on every
+    # site that reports its codec as unknown, RedGifs among them, even when
+    # the file is already H.264.
+    #
+    # -S res:N measures the *smallest* dimension and acts as a ceiling, which
+    # is the cap that was intended; codecs named there are preferences rather
+    # than requirements, so H.264 + AAC still wins wherever it exists and
+    # normalisation re-encodes what is left.
     if prefer == "audio":
-        fmt = "ba[acodec^=mp4a]/ba/b"
+        fmt = "ba/b"
+        sort = "acodec:aac,ext:m4a"
     else:
-        h = max_height
-        fmt = (
-            f"bv*[vcodec^=avc1][height<={h}]+ba[acodec^=mp4a]/"
-            f"b[vcodec^=avc1][height<={h}]/"
-            f"bv*[height<={h}]+ba/"
-            f"b[height<={h}]/b"
-        )
+        fmt = "bv*+ba/b"
+        sort = f"res:{max_height},vcodec:h264,acodec:aac,ext:mp4"
 
     cmd = [
         "yt-dlp",
@@ -245,6 +253,7 @@ def _ytdlp_cmd(url: str, outdir: str, prefer: str, max_height: int, cookies: str
         # so one broken impersonation backend would take down downloads that
         # were working fine.
         "-f", fmt,
+        "-S", sort,
         "-o", os.path.join(outdir, "%(title).80s-%(id)s.%(ext)s"),
         "--dump-json",
         "--no-simulate",

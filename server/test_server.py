@@ -109,15 +109,37 @@ class Routing(unittest.TestCase):
         cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, None)
         self.assertIn("--no-playlist", cmd)
 
-    def test_h264_and_aac_are_requested_before_anything_else(self):
+    def test_h264_and_aac_are_preferred(self):
         cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, None)
-        fmt = cmd[cmd.index("-f") + 1]
-        self.assertTrue(fmt.startswith("bv*[vcodec^=avc1]"))
-        self.assertIn("+ba[acodec^=mp4a]", fmt)
+        sort = cmd[cmd.index("-S") + 1]
+        self.assertIn("vcodec:h264", sort)
+        self.assertIn("acodec:aac", sort)
 
     def test_max_height_is_applied(self):
         cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 720, None)
-        self.assertIn("height<=720", cmd[cmd.index("-f") + 1])
+        self.assertIn("res:720", cmd[cmd.index("-S") + 1])
+
+    def test_vertical_video_is_not_downgraded(self):
+        """A 1080x1920 clip must not lose to a 270x480 one.
+
+        The ceiling has to sit in --format-sort, where yt-dlp measures the
+        smallest dimension, and never in -f as "height<=N", which reads a
+        vertical video's long side and rejects the full-quality rendition.
+        """
+        cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, None)
+        fmt = cmd[cmd.index("-f") + 1]
+        self.assertNotIn("height", fmt)
+
+    def test_codecs_are_never_hard_requirements(self):
+        """Sites that report vcodec "unknown" must still match.
+
+        RedGifs serves H.264 but names no codec; a -f branch requiring avc1
+        skips it and the request falls through to a lesser format.
+        """
+        cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, None)
+        fmt = cmd[cmd.index("-f") + 1]
+        self.assertNotIn("vcodec", fmt)
+        self.assertNotIn("acodec", fmt)
 
     def test_cookies_are_passed_when_present(self):
         cmd = fetcher._ytdlp_cmd("https://x.test/v", "/tmp", "auto", 1080, "/tmp/c.txt")
