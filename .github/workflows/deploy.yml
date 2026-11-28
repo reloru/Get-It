@@ -42,9 +42,10 @@ jobs:
 
   automerge:
     name: Merge Dependabot updates
-    # Runs only after both test jobs pass, so a red update is never merged.
-    # Done here rather than with "gh pr merge --auto" because the main
-    # ruleset requires no specific checks, and --auto would merge at once.
+    # Runs only after both test jobs pass. --auto then has GitHub merge once
+    # every check the main ruleset requires is green: Server tests, Worker
+    # typecheck and tests, and CodeQL. CodeQL does not analyse Dependabot
+    # PRs; its check finishes neutral, which counts as passing.
     needs: [server, worker]
     if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
@@ -52,7 +53,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - run: gh pr merge --squash "$PR_URL"
+      - run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
